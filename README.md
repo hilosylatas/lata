@@ -8,7 +8,7 @@
 
 # lata
 
-**lata** is the Mac-side half of **Hilos y Latas** ("strings and cans"): a macOS daemon that gives AI agents access to your text messages over [MCP](https://modelcontextprotocol.io).
+**lata** is the Mac-side half of **Hilos y Latas** ("strings and cans"): a macOS daemon that gives AI agents access to your text messages over [MCP](https://modelcontextprotocol.io). What could go wrong?
 
 It reads the Messages database on an always-on Mac and exposes iMessage, SMS, and RCS conversations -- including mixed groups with Android users -- as MCP tools. It's built for agents that poll on a schedule and need to discover work that arrives by text, the way they already can with email.
 
