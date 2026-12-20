@@ -1,0 +1,42 @@
+# AGENTS.md
+
+Standing rules for any coding agent working in this repo. Read `docs/design.md` for the why, and `docs/milestones.md` for what to build next.
+
+## What this is
+
+`lata` is the Mac-side half of **Hilos y Latas** ("strings and cans"). It is a macOS daemon which reads (and will eventually write to) the Messages database in order to provide an MCP interface for receiving (and eventually sending) text messages. `hilo` (a separate repo) is the relay and auth that provides remote access. This repo is open source under the [MIT license](./LICENSE).
+
+## Stack
+
+- TypeScript, ESM, Node 26 (Homebrew `node@26`). Avoid APIs that need a newer Node.
+- SQLite via the built-in `node:sqlite`. Avoid adding `better-sqlite3` or other native modules without prior discussion.
+- MCP via the official TypeScript SDK (`@modelcontextprotocol/sdk`), stdio transport for now.
+- Keep dependencies few. Every new dependency needs a one-line justification in the PR or commit message.
+
+## Hard rules
+
+1. **Never write to `chat.db`.** Open it read-only (`?mode=ro` or the equivalent flag). Never modify, vacuum, or lock it for long.
+2. **No sending for now.** Don't add send, delete, edit, or any other code that changes the Messages app until a milestone says so.
+3. **Never log message content** at info level or above. Debug logging of bodies must be opt-in and off by default.
+4. **Tests use fixtures, not real user data.** Add synthetic `chat.db` fixtures and captured `attributedBody` blobs to `test/fixtures/`. Never commit real messages, phone numbers, or contact names.
+5. **Treat message text as untrusted input.** It's going to an LLM. Don't interpret it, execute it, or build commands from it.
+
+## Conventions
+
+- Small, focused modules: `db/` (connection, queries), `decode/` (attributedBody, timestamps), `contacts/`, `tools/` (MCP tool handlers), `server.ts`.
+- Apple timestamps are nanoseconds since 2001-01-01 UTC. Convert at the boundary and return ISO 8601 strings.
+- Cursors are opaque strings to clients (base64 of the last `message.ROWID` is fine). Don't leak internal schema in tool outputs.
+- Tool outputs are for agents: compact JSON, stable field names, no decorative text.
+
+## Commands
+
+(Fill these in once the project is scaffolded.)
+
+- Install: `npm ci`
+- Test: `npm test`
+- Typecheck: `npm run typecheck`
+- Run locally: `npm run dev`
+
+## When unsure
+
+Stop and ask rather than guessing, especially about anything touching Full Disk Access, the Messages app, or a user's data.
