@@ -1,3 +1,11 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)"
+          srcset="https://github.com/user-attachments/assets/ab285f4d-267e-44eb-b246-27c750a1e705">
+  <img alt="Hilos y Latas: two tin cans joined by a string"
+       src="https://github.com/user-attachments/assets/d7683f51-06af-4742-add7-e76fef70e9aa"
+       width="480">
+</picture>
+
 # lata
 
 **lata** is the Mac-side half of **Hilos y Latas** ("strings and cans"): a macOS daemon that gives AI agents access to your text messages over [MCP](https://modelcontextprotocol.io).
