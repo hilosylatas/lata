@@ -1,0 +1,9 @@
+node_modules/
+*.log
+.env
+.DS_Store
+# Never commit a real Messages or Contacts database
+*.db
+*.db-wal
+*.db-shm
+*.abcddb*
