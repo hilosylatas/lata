@@ -30,11 +30,10 @@ Standing rules for any coding agent working in this repo. Read `docs/design.md` 
 
 ## Commands
 
-(Fill these in once the project is scaffolded.)
-
 - Install: `npm ci`
 - Test: `npm test`
 - Typecheck: `npm run typecheck`
+- Lint and check formatting: `npm run lint` (fix with `npm run format`)
 - Run locally: `npm run dev`
 
 ## When unsure

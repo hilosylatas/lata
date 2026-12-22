@@ -12,7 +12,7 @@
 
 It reads the Messages database on an always-on Mac and exposes iMessage, SMS, and RCS conversations -- including mixed groups with Android users -- as MCP tools. It's built for agents that poll on a schedule and need to discover work that arrives by text, the way they already can with email.
 
-> **Status: early development.** Nothing is usable yet. See [milestones](docs/milestones.md).
+> **Status: early development.** The local, read-only MCP server works; remote access and sending do not exist yet. See [milestones](docs/milestones.md).
 
 ## How it fits together
 
@@ -28,11 +28,13 @@ flowchart LR
 
 Both are open source, and you can self-host the whole stack. Details are in [docs/design.md](docs/design.md).
 
-## What it does (planned)
+## What it does
 
 - `list_messages_since(cursor)`: new messages since the last poll, each seen exactly once, with sender names resolved from Contacts
 - `get_conversation(chat)`: recent history for one conversation, for context
-- Filters out noise like verification codes, tapbacks, and receipts before anything reaches the agent
+- Filters out tapbacks and group events before anything reaches the agent
+- `add_filter`, `list_filters`, `remove_filter`: saved rules an agent can create to hide other noise, such as sign-in codes, from `list_messages_since`
+- Withholds messages from people who aren't in your contacts, reporting only that they wrote. `allow_sender`, `list_allowed_senders` and `remove_allowed_sender` manage exceptions, and you confirm each new one
 
 Sending comes later, and only with delivery verification. Messages' scripting interface reports success whether or not a message was delivered, so lata will check the Messages database before reporting a send as sent.
 
@@ -40,12 +42,43 @@ Sending comes later, and only with delivery verification. Messages' scripting in
 
 - A Mac that stays on, logged in, and signed in to Messages
 - Node 26 (Homebrew `node@26`)
-- Full Disk Access for the Node binary that runs lata, to read the Messages database
+- Full Disk Access for the app that launches lata (your terminal or MCP client), to read Messages and Contacts
+
+## Setup
+
+1. Run `npm ci`. There is no build step.
+2. In System Settings > Privacy & Security > Full Disk Access, enable the app that will launch lata, then restart it. This lets everything that app runs read your protected files, not only lata.
+3. Add lata to your MCP client as a stdio server. For Claude Code:
+
+   ```sh
+   claude mcp add lata -- /opt/homebrew/opt/node@26/bin/node "$PWD/src/server.ts"
+   ```
+
+Optional environment variables:
+
+| Variable | Purpose |
+| --- | --- |
+| `LATA_ALLOW_CHATS` | Comma-separated chats to include. If unset, all are included. |
+| `LATA_DENY_CHATS` | Comma-separated chats to hide. Wins over the allow list. |
+| `LATA_DEFAULT_COUNTRY_CODE` | Calling code for numbers saved without one. Default `1`. |
+| `LATA_UNKNOWN_SENDERS` | `withhold` (default) or `show`. |
+| `LATA_ALLOWED_SENDERS_FILE` | Where allowed senders are kept. Default `~/Library/Application Support/lata/allowed-senders.json`. |
+| `LATA_FILTERS_FILE` | Where saved filters are kept. Default `~/Library/Application Support/lata/filters.json`. |
+| `LATA_CHAT_DB`, `LATA_ADDRESS_BOOK_DIR` | Use other database locations. |
+
+List entries can be a phone number or email, which match only the direct chat with that person, or a `chat_id` from lata's output, which also works for groups. These lists choose chats; within them, unknown senders are still withheld.
+
+To allow a sender who isn't in your contacts, ask your agent, or run this on the Mac:
+
+```sh
+npm run senders -- allow "+1 555 010 0001"   # also: list, remove
+```
 
 ## Privacy and security
 
 - lata opens the Messages database **read-only** and never writes to it.
 - Message content is never logged by default.
+- Messages from unknown senders are withheld by default, which covers most sign-in codes. If you allow or save the sender, their codes reach the agent: a saved filter hides them only from `list_messages_since`. To hide a chat entirely, use `LATA_DENY_CHATS`.
 - Every incoming text is untrusted input to an AI agent. Think about who can text you before you connect an agent that can act on what it reads.
 
 ## Contributing

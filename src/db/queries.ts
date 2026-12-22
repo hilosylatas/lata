@@ -1,0 +1,197 @@
+import type { DatabaseSync } from "node:sqlite";
+import type { HistoryPosition } from "../cursor.ts";
+
+export interface Chat {
+  rowId: number;
+  guid: string;
+  /** Phone number or email for a direct chat; an internal id for a group. */
+  identifier: string;
+  displayName: string | null;
+  isGroup: boolean;
+}
+
+export interface MessageRow {
+  rowId: number;
+  guid: string;
+  text: string | null;
+  attributedBody: Uint8Array | null;
+  /** Nanoseconds since 2001-01-01 UTC. */
+  date: bigint;
+  service: string | null;
+  isFromMe: boolean;
+  hasError: boolean;
+  isSent: boolean;
+  isScheduled: boolean;
+  itemType: number;
+  associatedType: number;
+  hasBalloon: boolean;
+  hasAttachments: boolean;
+  sender: string | null;
+  /** Position in its chat's date order; set only by messagesInChat. */
+  chatDate: bigint;
+  /** Null when the message was deleted, or is not linked to its chat yet. */
+  chatRowId: number | null;
+}
+
+const GROUP_STYLE = 43;
+
+const MESSAGE_COLUMNS = `
+  m.ROWID AS rowId, m.guid, m.text, m.attributedBody, m.date, m.service,
+  m.is_from_me AS isFromMe, m.error, m.is_sent AS isSent,
+  m.schedule_type AS scheduleType, m.item_type AS itemType,
+  m.associated_message_type AS associatedType,
+  m.balloon_bundle_id IS NOT NULL AS hasBalloon,
+  m.cache_has_attachments AS hasAttachments, h.id AS sender`;
+
+type RawRow = Record<string, unknown>;
+
+function toMessage(row: RawRow): MessageRow {
+  return {
+    rowId: Number(row.rowId),
+    guid: row.guid as string,
+    text: row.text as string | null,
+    attributedBody: row.attributedBody as Uint8Array | null,
+    date: (row.date as bigint | null) ?? 0n,
+    service: row.service as string | null,
+    isFromMe: Boolean(row.isFromMe),
+    hasError: Boolean(row.error),
+    isSent: Boolean(row.isSent),
+    isScheduled: Boolean(row.scheduleType),
+    itemType: Number(row.itemType),
+    associatedType: Number(row.associatedType),
+    hasBalloon: Boolean(row.hasBalloon),
+    hasAttachments: Boolean(row.hasAttachments),
+    sender: row.sender as string | null,
+    chatDate: (row.chatDate as bigint | null) ?? 0n,
+    chatRowId: row.chatRowId == null ? null : Number(row.chatRowId),
+  };
+}
+
+/** The highest message row id ever assigned, even if since deleted. */
+export function latestRowId(db: DatabaseSync): number {
+  const row = db
+    .prepare(
+      `SELECT max(
+         coalesce((SELECT max(ROWID) FROM message), 0),
+         coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'message'), 0)
+       ) AS latest`,
+    )
+    .get();
+  return Number(row?.latest);
+}
+
+/** Messages in arrival order. The subquery keeps it to one row per message. */
+export function messagesAfter(
+  db: DatabaseSync,
+  rowId: number,
+  limit: number,
+): MessageRow[] {
+  const statement = db.prepare(
+    `SELECT ${MESSAGE_COLUMNS},
+       (SELECT min(j.chat_id) FROM chat_message_join j
+        WHERE j.message_id = m.ROWID) AS chatRowId
+     FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id
+     WHERE m.ROWID > ? ORDER BY m.ROWID LIMIT ?`,
+  );
+  statement.setReadBigInts(true);
+  return statement.all(rowId, limit).map(toMessage);
+}
+
+/**
+ * One chat's messages, newest first. This is date order rather than arrival
+ * order, because iCloud sync adds old messages long after they were sent.
+ */
+export function messagesInChat(
+  db: DatabaseSync,
+  chatRowId: number,
+  before: HistoryPosition | null,
+  limit: number,
+): MessageRow[] {
+  const statement = db.prepare(
+    `SELECT ${MESSAGE_COLUMNS}, j.chat_id AS chatRowId,
+       coalesce(j.message_date, 0) AS chatDate
+     FROM chat_message_join j
+     JOIN message m ON m.ROWID = j.message_id
+     LEFT JOIN handle h ON h.ROWID = m.handle_id
+     WHERE j.chat_id = ?
+       ${before ? "AND (coalesce(j.message_date, 0), j.message_id) < (?, ?)" : ""}
+     ORDER BY coalesce(j.message_date, 0) DESC, j.message_id DESC LIMIT ?`,
+  );
+  statement.setReadBigInts(true);
+  const position = before ? [before.date, before.rowId] : [];
+  return statement.all(chatRowId, ...position, limit).map(toMessage);
+}
+
+function toChat(row: RawRow | undefined): Chat | null {
+  if (!row) return null;
+  return {
+    rowId: Number(row.rowId),
+    guid: row.guid as string,
+    identifier: (row.identifier as string | null) ?? "",
+    displayName: (row.displayName as string | null) || null,
+    isGroup: Number(row.style) === GROUP_STYLE,
+  };
+}
+
+const CHAT_SQL = `
+  SELECT ROWID AS rowId, guid, chat_identifier AS identifier,
+         display_name AS displayName, style
+  FROM chat`;
+
+export function chatByRowId(db: DatabaseSync, rowId: number): Chat | null {
+  return toChat(db.prepare(`${CHAT_SQL} WHERE ROWID = ?`).get(rowId));
+}
+
+export function chatByGuid(db: DatabaseSync, guid: string): Chat | null {
+  return toChat(db.prepare(`${CHAT_SQL} WHERE guid = ?`).get(guid));
+}
+
+/**
+ * Who set the group's current name, from the latest rename in its history.
+ * Returns undefined if no rename matches the current name, and null if the
+ * user renamed it: Messages records the user's renames with no sender and
+ * without is_from_me (checked on macOS 27.3).
+ */
+export function chatNameSetter(
+  db: DatabaseSync,
+  chat: Chat,
+): string | null | undefined {
+  const row = db
+    .prepare(
+      `SELECT m.group_title AS title, h.id AS sender
+       FROM chat_message_join j
+       JOIN message m ON m.ROWID = j.message_id
+       LEFT JOIN handle h ON h.ROWID = m.handle_id
+       WHERE j.chat_id = ? AND m.item_type = 2 AND m.group_title IS NOT NULL
+       ORDER BY j.message_date DESC, j.message_id DESC LIMIT 1`,
+    )
+    .get(chat.rowId);
+  if (!row || row.title !== chat.displayName) return undefined;
+  return (row.sender as string | null) ?? null;
+}
+
+export function chatParticipants(db: DatabaseSync, rowId: number): string[] {
+  return db
+    .prepare(
+      `SELECT DISTINCT h.id FROM chat_handle_join j
+       JOIN handle h ON h.ROWID = j.handle_id
+       WHERE j.chat_id = ? ORDER BY h.ROWID`,
+    )
+    .all(rowId)
+    .map((row) => row.id as string);
+}
+
+/** MIME types of visible attachments. Link-preview payloads are hidden. */
+export function attachmentTypes(db: DatabaseSync, rowId: number): string[] {
+  return db
+    .prepare(
+      `SELECT coalesce(a.mime_type, a.uti, 'unknown') AS type
+       FROM message_attachment_join j
+       JOIN attachment a ON a.ROWID = j.attachment_id
+       WHERE j.message_id = ? AND coalesce(a.hide_attachment, 0) = 0
+         AND coalesce(a.transfer_name, '') NOT LIKE '%.pluginPayloadAttachment'
+       ORDER BY a.ROWID`,
+    )
+    .all(rowId)
+    .map((row) => row.type as string);
+}
