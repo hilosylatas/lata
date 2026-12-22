@@ -10,6 +10,7 @@
   },
   "scripts": {
     "dev": "node src/server.ts",
+    "senders": "node src/senders-cli.ts",
     "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
