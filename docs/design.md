@@ -64,13 +64,17 @@ Saved filters reduce noise; they are not a security boundary. An agent can chang
 
 Anyone can text this Mac, so by default agents see only messages from people in Contacts and senders the user has allowed. For everyone else, both tools report the handle, chat, count and time in `withheld`, but never the text. This applies to each sender, so a stranger in a group is withheld while contacts in it are not. Any member can rename a group, even one who then leaves, so a group's custom name is shown only if its latest rename is on record from a known sender; otherwise lata lists the participants. Messages records the user's own renames with no sender (and without `is_from_me`), so those are trusted too.
 
-`allow_sender` asks the user to confirm through the MCP client (elicitation), so the model can't approve it. A client that can't ask gets a refusal and a command for the user to run on the Mac. An agent that can run commands on the Mac could bypass this, so don't give one that access. If Contacts can't be read, the tools fail rather than treat everyone as unknown and move the cursor past them.
+`allow_sender` asks the user to confirm through the MCP client (elicitation), so the model can't approve it. A client that can't ask gets a refusal and a command for the user to run on the Mac. An agent that can run commands on the Mac could bypass this, so don't give one that access. If any Contacts account hasn't been read since lata started, the tools fail rather than treat everyone as unknown and move the cursor past them.
 
 This narrows who can attempt prompt injection; it doesn't prevent it. Numbers can be spoofed, contacts' phones can be compromised, and people forward things. The agent's own permissions are the main defense.
 
 ### Contacts
 
 Resolve handles (phone numbers or emails) to names from the local AddressBook database, read-only. Normalize phone numbers before matching.
+
+### Scheduled export (experiment)
+
+Until hilo exists, `src/export-cli.ts` can write new messages to a synced folder for a cloud agent to read ([setup](scheduled-export.md)). It uses the same read path as `list_messages_since`, but is stricter: it needs an explicit chat list, or an explicit `all`, and always withholds unknown senders. The sync service can read what it writes, which goes against the goal below that a relay can't. It exists to find out whether scheduled polling is useful, and may be removed after that.
 
 ## Send path (later)
 

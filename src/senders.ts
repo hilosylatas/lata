@@ -58,7 +58,7 @@ export class Senders {
     // Otherwise everyone would look unknown, and polls would pass them by.
     if (!this.#contacts.isAvailable()) {
       throw new LataError(
-        "Cannot read Contacts, so known senders can't be told from unknown ones. On the Mac, check that the app that launches lata has Full Disk Access. No messages were skipped: retry with the same cursor.",
+        "Cannot read all of Contacts, so known senders can't be told from unknown ones. No messages were skipped: retry with the same cursor. If this continues, check on the Mac that the app that launches lata has Full Disk Access, and that every account in Contacts works.",
       );
     }
     // The file may be edited by hand, so normalize what it holds.

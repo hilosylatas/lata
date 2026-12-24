@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- See docs/scheduled-export.md. launchd needs full paths: it doesn't expand ~ or variables. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.hilosylatas.lata-export</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/opt/node@26/bin/node</string>
+    <string>/path/to/lata/src/export-cli.ts</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>LATA_EXPORT_DIR</key>
+    <string>/path/to/synced/folder</string>
+    <!-- Chats to export, separated by commas, or: all -->
+    <key>LATA_ALLOW_CHATS</key>
+    <string>+15550100001,someone@example.com</string>
+  </dict>
+  <!-- Every hour, at 7 minutes past. A run missed during sleep happens on waking. -->
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Minute</key>
+    <integer>7</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/Users/you/Library/Logs/lata-export.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/you/Library/Logs/lata-export.log</string>
+</dict>
+</plist>
