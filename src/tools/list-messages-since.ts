@@ -25,6 +25,8 @@ export interface ListMessagesResult {
   omitted: number;
   /** Messages hidden by each saved filter, keyed by filter id. */
   omitted_by_filter: Record<string, number>;
+  /** Messages sent before sentAfter. Present only when that was given. */
+  omitted_as_old?: number;
   /** Unknown senders who wrote. Their messages are not included. */
   withheld: WithheldOutput[];
 }
@@ -37,10 +39,17 @@ function isAwaitingChatLink(row: MessageRow, now: bigint): boolean {
 
 export function listMessagesSince(
   context: ToolContext,
-  args: { cursor?: string | undefined; limit?: number | undefined },
+  args: {
+    cursor?: string | undefined;
+    limit?: number | undefined;
+    /** Unix milliseconds. Leaves out older messages that arrive late. */
+    sentAfter?: number | undefined;
+  },
 ): ListMessagesResult {
   const limit = args.limit ?? DEFAULT_LIMIT;
   const start = args.cursor === undefined ? null : decodeCursor(args.cursor);
+  const oldest =
+    args.sentAfter === undefined ? null : msToAppleTime(args.sentAfter);
   const filters = context.savedFilters.list();
   const isKnown = context.senders.check();
 
@@ -68,6 +77,7 @@ export function listMessagesSince(
     const now = msToAppleTime(Date.now());
     let position = start;
     let omitted = 0;
+    let omittedAsOld = 0;
     const omittedByFilter: Record<string, number> = {};
     let waiting = false;
 
@@ -86,6 +96,11 @@ export function listMessagesSince(
         chat && context.chatFilter.allows(chat) ? formatter.message(row) : null;
       if (!chat || !message) {
         omitted += 1;
+        continue;
+      }
+      if (oldest !== null && row.date < oldest) {
+        omitted += 1;
+        omittedAsOld += 1;
         continue;
       }
       const chatOutput = formatter.describeChat(chat);
@@ -120,6 +135,7 @@ export function listMessagesSince(
       has_more: hasMore,
       omitted,
       omitted_by_filter: omittedByFilter,
+      ...(oldest !== null && { omitted_as_old: omittedAsOld }),
       withheld: withheld.list(),
     };
   });

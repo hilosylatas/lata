@@ -35,14 +35,14 @@ This stays manual: the agent we tried (Claude Duet) reports that it can message 
 
 ### 2b. Scheduled, through a file
 
-A small script on the Mac polls lata on a schedule, with no AI session involved, and writes new messages to a synced folder. The cloud agent's own scheduled run reads them from there.
+A small script on the Mac polls lata on a schedule, with no AI session involved, and writes new messages to a synced folder. The cloud agent's own scheduled run reads them from there. [Setup](scheduled-export.md).
 
-- [ ] Script that reuses lata's read path, keeps its own cursor, and moves it forward only after the file is safely written
-- [ ] Only chats the user lists are included; with no list, it writes nothing
-- [ ] Unknown senders stay withheld, and saved filters apply
-- [ ] Files are deleted after about a day, and the script's logs contain no message content
-- [ ] Runs hourly from a LaunchAgent, using the stable Node path; document that Full Disk Access then covers anything that Node runs
-- [ ] The agent only suggests tasks: it never replies or acts on what a text says
+- [x] Script that reuses lata's read path, keeps its own cursor, and moves it forward only after the file is safely written
+- [x] Only chats the user lists are included, or every chat if the user sets `all`; with neither, it exports no messages and reports the error
+- [x] Unknown senders stay withheld, and saved filters apply
+- [x] Files are deleted after about a day, and the script's logs contain no message content
+- [x] Runs hourly from a LaunchAgent, using the stable Node path; document that Full Disk Access then covers anything that Node runs
+- [x] The agent only suggests tasks: it never replies or acts on what a text says
 - [ ] Run it for one to two weeks, then record usefulness and cost, and decide whether to keep or delete it
 
 Tradeoff: message text sits in the synced folder, readable by that service, which hilo is meant to avoid. This is an experiment, not the long-term design.
@@ -51,7 +51,7 @@ Tradeoff: message text sits in the synced folder, readable by that service, whic
 
 ## 3. Walk: hilo relay and auth
 
-Separate repo. Provides authennticated remote access to lata.
+Separate repo. Provides authenticated remote access to lata.
 
 - [ ] Define and version the lata <> hilo protocol
 - [ ] Single-user OAuth (pre-registered public client, S256 PKCE, 401 with protected-resource metadata)

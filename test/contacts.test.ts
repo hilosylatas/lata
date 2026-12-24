@@ -89,4 +89,9 @@ test("an account that becomes unreadable keeps its earlier contacts", (t) => {
   assert.equal(book.nameFor("+15550100001"), "Ana");
   assert.equal(book.nameFor("+15550100002"), "Ben");
   assert.ok(book.isAvailable());
+
+  // Without those earlier contacts, Ben would look unknown.
+  const restarted = new AddressBook(fixture.addressBookDir, "1");
+  assert.ok(!restarted.isAvailable());
+  assert.equal(restarted.nameFor("+15550100001"), "Ana");
 });

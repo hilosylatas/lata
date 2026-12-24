@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { normalizeHandle } from "./normalize.ts";
@@ -18,6 +18,16 @@ const HANDLES_SQL = `
   JOIN ZABCDRECORD r ON r.Z_PK = h.owner
   WHERE h.value IS NOT NULL
   ORDER BY r.Z_PK`;
+
+/** Only a file that is certainly absent counts as missing. */
+function mayExist(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    // Not permitted, for example. Opening it will fail and be counted.
+    return true;
+  }
+}
 
 type HandleRow = Record<
   "handle" | "first" | "last" | "nickname" | "organization",
@@ -39,6 +49,8 @@ export class AddressBook {
   /** Handles of all contacts. The name is null if a contact has none. */
   #names = new Map<string, string | null>();
   #available = false;
+  /** Databases read at least once, whose contacts are therefore in #names. */
+  readonly #read = new Set<string>();
   #loadedAt = Number.NEGATIVE_INFINITY;
 
   constructor(dir: string, countryCode: string) {
@@ -56,7 +68,11 @@ export class AddressBook {
     return this.#names.has(normalizeHandle(handle, this.#countryCode));
   }
 
-  /** False if Contacts could not be read at all. Tries again on each call. */
+  /**
+   * False if any account's contacts have never been read, because people in it
+   * would look unknown. An account that becomes unreadable later is fine: its
+   * contacts are remembered. Tries again on each call while false.
+   */
   isAvailable(): boolean {
     if (!this.#available) this.#load();
     this.#refresh();
@@ -91,6 +107,7 @@ export class AddressBook {
         } finally {
           db.close();
         }
+        this.#read.add(path);
       } catch {
         failures += 1;
       }
@@ -105,11 +122,9 @@ export class AddressBook {
       }
       this.#loadedAt += RETRY_MS - REFRESH_MS;
     }
+    this.#names = names;
     // No databases at all means no contacts, which is fine.
-    if (paths.length === 0 || failures < paths.length) {
-      this.#names = names;
-      this.#available = true;
-    }
+    this.#available = paths.every((path) => this.#read.has(path));
   }
 
   /**
@@ -133,6 +148,6 @@ export class AddressBook {
     return [
       ...(top.includes(DB_NAME) ? [join(this.#dir, DB_NAME)] : []),
       ...accounts.map((account) => join(sources, account, DB_NAME)),
-    ].filter((path) => existsSync(path));
+    ].filter(mayExist);
   }
 }

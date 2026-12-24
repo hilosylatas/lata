@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { encodeChatId } from "../src/cursor.ts";
 import type { ConversationResult } from "../src/tools/get-conversation.ts";
 import type { ListMessagesResult } from "../src/tools/list-messages-since.ts";
 import bodies from "./fixtures/attributed-bodies.json" with { type: "json" };
@@ -328,6 +330,16 @@ test("the deny list hides a chat from both tools", async (t) => {
   assert.match(result.text, /Chat not found/);
 });
 
+test("an allow list of all includes every chat", async (t) => {
+  const { fixture, people, chats, list } = await start(t, {
+    LATA_ALLOW_CHATS: "All",
+  });
+  const { next_cursor: cursor } = await list();
+  fixture.message({ text: "direct", sender: people.ana, chat: chats.ana });
+  fixture.message({ text: "group", sender: people.ben, chat: chats.group });
+  assert.deepEqual(texts(await list({ cursor })), ["direct", "group"]);
+});
+
 test("rejects cursors that are invalid or beyond the database", async (t) => {
   const { raw, history } = await start(t);
   const beyond = Buffer.from("m:999").toString("base64url");
@@ -533,7 +545,39 @@ test("fails instead of skipping everyone when Contacts is unreadable", async (t)
   const result = await raw("list_messages_since", {});
   chmodSync(fixture.addressBookDir, 0o700);
   assert.ok(result.isError);
-  assert.match(result.text, /Cannot read Contacts/);
+  assert.match(result.text, /Cannot read all of Contacts/);
+});
+
+test("fails until every Contacts account has been read once", async (t) => {
+  const { fixture, people, chats, raw, list, history } = await start(
+    t,
+    DEFAULT_POLICY,
+  );
+  fixture.contacts("B", [{ first: "Ben", phones: ["+15550100002"] }]);
+  const account = join(fixture.addressBookDir, "Sources", "B");
+  const group = { sender: people.ben, chat: chats.group };
+
+  chmodSync(account, 0o000);
+  const poll = await raw("list_messages_since", {});
+  const conversation = await raw("get_conversation", {
+    chat: encodeChatId("any;+;chat123"),
+  });
+  chmodSync(account, 0o700);
+  for (const result of [poll, conversation]) {
+    assert.ok(result.isError);
+    assert.match(result.text, /Cannot read all of Contacts/);
+  }
+
+  // It recovers without a restart.
+  const { next_cursor: cursor } = await list();
+  fixture.message({ text: "from Ben", ...group });
+  // Contacts already read are remembered if the account fails later.
+  chmodSync(account, 0o000);
+  const page = await list({ cursor });
+  const chat = await history({ chat: encodeChatId("any;+;chat123") });
+  chmodSync(account, 0o700);
+  assert.deepEqual(texts(page), ["from Ben"]);
+  assert.deepEqual(texts(chat), ["from Ben"]);
 });
 
 test("reports Send Later messages before they are sent", async (t) => {
