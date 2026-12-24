@@ -19,12 +19,35 @@ A stdio MCP server, run manually on the Mac host.
 
 **Done when:** an MCP client on the Mac can poll `list_messages_since` repeatedly and see each new text exactly once, with correct bodies and names.
 
-## 2. Crawl: cloud agent reaches lata through a local session
+## 2. Crawl: a cloud agent reads texts before hilo exists
 
-Before hilo exists, a cloud agent can start a session on the Mac (for example Claude Code's remote control) that calls lata's tools and reports back.
+Find out whether an agent does anything useful with incoming texts before building the relay.
 
-- [ ] Document the setup, including what the agent may do: texts are untrusted, so anything beyond drafting needs the user's approval
-- [ ] Run it as a scheduled poll and see whether the cost per poll is acceptable
+### 2a. By hand, through a local session
+
+A cloud agent messages a Claude Code session on the Mac (remote control), which calls lata's tools and reports back.
+
+- [x] Poll once from a cloud agent, with the session limited to `list_messages_since` and `get_conversation` (no shell or file access)
+- [x] [Document the setup](remote-session.md), including what the agent may do: texts are untrusted, so anything beyond drafting needs the user's approval
+- [ ] Observe during 2b, as they come up: an unknown sender is withheld, SMS/RCS and mixed groups arrive correctly, and a repeat poll returns nothing already seen
+
+This stays manual: the agent we tried (Claude Duet) reports that it can message another session only within ten minutes of something the user typed, so its scheduled runs can't reach a local session.
+
+### 2b. Scheduled, through a file
+
+A small script on the Mac polls lata on a schedule, with no AI session involved, and writes new messages to a synced folder. The cloud agent's own scheduled run reads them from there.
+
+- [ ] Script that reuses lata's read path, keeps its own cursor, and moves it forward only after the file is safely written
+- [ ] Only chats the user lists are included; with no list, it writes nothing
+- [ ] Unknown senders stay withheld, and saved filters apply
+- [ ] Files are deleted after about a day, and the script's logs contain no message content
+- [ ] Runs hourly from a LaunchAgent, using the stable Node path; document that Full Disk Access then covers anything that Node runs
+- [ ] The agent only suggests tasks: it never replies or acts on what a text says
+- [ ] Run it for one to two weeks, then record usefulness and cost, and decide whether to keep or delete it
+
+Tradeoff: message text sits in the synced folder, readable by that service, which hilo is meant to avoid. This is an experiment, not the long-term design.
+
+**Done when:** we know whether scheduled polling is useful enough to justify hilo.
 
 ## 3. Walk: hilo relay and auth
 

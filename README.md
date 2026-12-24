@@ -12,7 +12,7 @@
 
 It reads the Messages database on an always-on Mac and exposes iMessage, SMS, and RCS conversations -- including mixed groups with Android users -- as MCP tools. It's built for agents that poll on a schedule and need to discover work that arrives by text, the way they already can with email.
 
-> **Status: early development.** The local, read-only MCP server works; remote access and sending do not exist yet. See [milestones](docs/milestones.md).
+> **Status: early development.** The local, read-only MCP server works; remote access and sending do not exist yet. See [milestones](docs/milestones.md). Until then, a cloud agent can read texts [by hand through a Claude Code session](docs/remote-session.md).
 
 ## How it fits together
 
