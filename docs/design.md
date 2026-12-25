@@ -9,25 +9,29 @@ Allow AI agents -- especially cloud agents that poll -- discover work that arriv
 ```mermaid
 flowchart TD
     agent["Cloud agent<br/>(MCP client)"]
-    hilo["<b>hilo</b><br/>relay + auth<br/>(separate repo)"]
+    relay["<b>hilo relay</b><br/>public server, can't decrypt"]
 
     subgraph mac["Always-on Mac"]
+        front["<b>hilo front end</b><br/>TLS + sign-in, sandboxed"]
         lata["<b>lata</b><br/>daemon (this repo)"]
         db[("chat.db")]
         contacts[("Contacts")]
     end
 
-    agent -- "HTTPS + OAuth" --> hilo
-    lata -- "outbound connection<br/>opened by the Mac" --> hilo
+    agent -- "HTTPS + OAuth" --> relay
+    relay -- "same encrypted traffic, over<br/>connections the Mac opened" --> front
+    front -- "local socket" --> lata
     lata -. "read-only" .-> db
     lata -. "read-only" .-> contacts
 ```
 
-Requests flow from the agent through hilo to lata, but the connection between lata and hilo is opened by the Mac, so nothing on the Mac listens on the public internet.
+Requests flow from the agent through hilo to lata, but the Mac opens every connection to the relay, so nothing on the Mac listens on the public internet.
 
 - **lata** (the can): reads Messages data and exposes MCP tools. Runs as a launchd LaunchAgent in the logged-in user's session.
-- **hilo** (the string): makes lata reachable from the cloud with HTTPS and OAuth. Its own repo, also open source.
-- The protocol between lata and hilo is a public, versioned interface. Anyone should be able to self-host the whole stack.
+- **hilo** (the string): makes lata reachable from the cloud. [Its own repo](https://github.com/hilosylatas/hilo), also open source, with two parts:
+  - The **relay** is a public server. It forwards encrypted connections by hostname and has no key to decrypt them.
+  - The **front end** runs on the Mac, in a sandbox without Full Disk Access. It ends TLS, signs the user in, and passes only authorized requests to lata.
+- The protocol between the relay and the Mac is a public, versioned interface. Anyone should be able to self-host the whole stack.
 
 ## Read path
 
@@ -91,7 +95,9 @@ Not in scope yet.
 ## Security
 
 - Every incoming text is attacker-controlled input to an agent. Withholding unknown senders limits who can reach it, and read-only first limits the damage; sends will need explicit gates (allowlists, confirmation, rate limits).
-- The relay should not be able to read message content. Terminate TLS on the Mac where possible.
+- The relay has no key to read message content, because TLS ends on the Mac. The precise promise is "hilo doesn't have the keys to read your messages", not "hilo could never read them": whoever controls the hostname's DNS could obtain another certificate and intercept traffic. That is an active attack, visible in public certificate logs, and using your own domain keeps that control with you.
+- The relay can't check access tokens, because they are encrypted too, so strangers' connections reach the front end. That is why it is a separate, sandboxed process.
+- lata doesn't fully trust the front end, because someone who breaks into it could make calls that look authorized. For remote requests, lata itself must enforce: read tools only, chat lists, unknown senders withheld, a limit on how far back they can read, a rate limit, and an access log without message content.
 - No message content in logs by default.
 
 ## Prior art

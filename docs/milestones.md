@@ -51,14 +51,32 @@ Tradeoff: message text sits in the synced folder, readable by that service, whic
 
 ## 3. Walk: hilo relay and auth
 
-Separate repo. Provides authenticated remote access to lata.
+[Separate repo](https://github.com/hilosylatas/hilo). Provides authenticated remote access to lata. See [design](design.md#architecture) for the parts.
 
-- [ ] Define and version the lata <> hilo protocol
-- [ ] Single-user OAuth (pre-registered public client, S256 PKCE, 401 with protected-resource metadata)
+### 3a. The pipe
+
+- [x] Define and version the relay protocol
+- [x] Relay that forwards encrypted connections by hostname, without decrypting them
+- [x] Mac side that dials out, and gets a certificate whose key never leaves the Mac
+
+**Done when:** a browser opens a test page served from the Mac, through the deployed relay.
+
+### 3b. The front end
+
+- [ ] Sandboxed process on the Mac, without Full Disk Access
+- [ ] Single-user OAuth (pre-registered public clients, S256 PKCE, 401 with protected-resource metadata), approved with a passkey
 - [ ] Prove the handshake with a trivial echo tool before wiring in lata
-- [ ] LaunchAgent install for lata
 
-## 4. Sending, verified
+**Done when:** Claude calls the echo tool on the Mac.
+
+### 3c. Connect lata
+
+- [ ] Stop other local programs from using lata's socket to read messages ([#9](https://github.com/hilosylatas/lata/issues/9))
+- [ ] Local socket, limits on remote requests, and LaunchAgents ([#8](https://github.com/hilosylatas/lata/issues/8))
+
+**Done when:** a cloud agent polls new texts unattended.
+
+## 4. Run: sending, verified
 
 - [ ] Send with post-send verification against chat.db
 - [ ] SMS/RCS fallback for phone-number recipients
