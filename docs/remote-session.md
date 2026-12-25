@@ -26,7 +26,7 @@ You need a Claude subscription, Claude Code signed in on the Mac, and lata insta
      "mcpServers": {
        "lata": {
          "command": "/opt/homebrew/opt/node@26/bin/node",
-         "args": ["/path/to/lata/src/server.ts"]
+         "args": ["--disable-sigusr1", "/path/to/lata/src/server.ts"]
        }
      }
    }

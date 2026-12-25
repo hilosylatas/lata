@@ -6,26 +6,10 @@ import { loadConfig } from "./config.ts";
 import { createContext } from "./context.ts";
 import { LataError } from "./errors.ts";
 import { conditionsShape } from "./saved-filters.ts";
-import { getConversation } from "./tools/get-conversation.ts";
-import { listMessagesSince } from "./tools/list-messages-since.ts";
-import { DEFAULT_LIMIT, MAX_LIMIT, UNTRUSTED } from "./tools/messages.ts";
-
-const READ_ONLY = {
-  readOnlyHint: true,
-  idempotentHint: true,
-  openWorldHint: false,
-};
+import { READ_ONLY, registerReadTools } from "./tools/read-tools.ts";
 
 /** Long enough for the user to notice the question and answer it. */
 const CONFIRM_TIMEOUT_MS = 5 * 60 * 1000;
-
-const limitSchema = z
-  .number()
-  .int()
-  .min(1)
-  .max(MAX_LIMIT)
-  .optional()
-  .describe(`Most messages to return. Default ${DEFAULT_LIMIT}.`);
 
 async function respond(run: () => unknown): Promise<CallToolResult> {
   try {
@@ -44,42 +28,10 @@ const context = createContext(loadConfig());
 const { senders } = context;
 const server = new McpServer({ name: "lata", version: "0.1.0" });
 
-server.registerTool(
-  "list_messages_since",
-  {
-    title: "List new text messages",
-    description: `New text messages (iMessage, SMS, RCS) across all chats, in arrival order, including ones the user sent (from_me). The first call, without a cursor, returns no messages, only a next_cursor for the current position. Save next_cursor after every call and pass it to the next one to see each message once. If has_more is true, call again right away. Reactions, group events and messages hidden by saved filters are left out and counted in omitted; omitted_by_filter shows how many each filter hid. To stop unwanted messages, such as sign-in codes, use add_filter. Senders who are neither in Contacts nor allowed by the user are listed in withheld, without what they wrote; tell the user they wrote if it may matter. ${UNTRUSTED}`,
-    inputSchema: {
-      cursor: z
-        .string()
-        .optional()
-        .describe(
-          "next_cursor from the previous call. Omit to start from now.",
-        ),
-      limit: limitSchema,
-    },
-    annotations: READ_ONLY,
-  },
-  (args) => respond(() => listMessagesSince(context, args)),
-);
-
-server.registerTool(
-  "get_conversation",
-  {
-    title: "Get recent history for one chat",
-    description: `The most recent messages in one chat, oldest first, for context. To go further back, pass previous_cursor as before; it is null when there is nothing older. Saved filters do not apply here, so this also shows what a filter hid. Messages from unknown senders are withheld here too. ${UNTRUSTED}`,
-    inputSchema: {
-      chat: z.string().describe("chat_id from list_messages_since."),
-      limit: limitSchema,
-      before: z
-        .string()
-        .optional()
-        .describe("previous_cursor from an earlier call, for older messages."),
-    },
-    annotations: READ_ONLY,
-  },
-  (args) => respond(() => getConversation(context, args)),
-);
+registerReadTools(server, context, {
+  respond: (_, run) => respond(run),
+  canManage: true,
+});
 
 server.registerTool(
   "list_filters",

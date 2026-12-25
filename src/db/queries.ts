@@ -99,12 +99,15 @@ export function messagesAfter(
 
 /**
  * One chat's messages, newest first. This is date order rather than arrival
- * order, because iCloud sync adds old messages long after they were sent.
+ * order, because iCloud sync adds old messages long after they were sent. The
+ * chat's date for a message can be missing or differ from the message's own,
+ * so `oldest` goes by the message's.
  */
 export function messagesInChat(
   db: DatabaseSync,
   chatRowId: number,
   before: HistoryPosition | null,
+  oldest: bigint | null,
   limit: number,
 ): MessageRow[] {
   const statement = db.prepare(
@@ -115,11 +118,34 @@ export function messagesInChat(
      LEFT JOIN handle h ON h.ROWID = m.handle_id
      WHERE j.chat_id = ?
        ${before ? "AND (coalesce(j.message_date, 0), j.message_id) < (?, ?)" : ""}
+       ${oldest === null ? "" : "AND m.date >= ?"}
      ORDER BY coalesce(j.message_date, 0) DESC, j.message_id DESC LIMIT ?`,
   );
   statement.setReadBigInts(true);
   const position = before ? [before.date, before.rowId] : [];
-  return statement.all(chatRowId, ...position, limit).map(toMessage);
+  const since = oldest === null ? [] : [oldest];
+  return statement.all(chatRowId, ...position, ...since, limit).map(toMessage);
+}
+
+/**
+ * Whether anything in a chat was sent at or after a date. It goes through
+ * recent messages, not the chat's own, so that the time it takes doesn't show
+ * whether a quiet chat exists. CROSS JOIN makes SQLite keep that order.
+ */
+export function hasMessageSince(
+  db: DatabaseSync,
+  chatRowId: number,
+  date: bigint,
+): boolean {
+  const row = db
+    .prepare(
+      `SELECT 1 FROM message m
+       CROSS JOIN chat_message_join j
+         ON j.message_id = m.ROWID AND j.chat_id = ?
+       WHERE m.date >= ? LIMIT 1`,
+    )
+    .get(chatRowId, date);
+  return row !== undefined;
 }
 
 function toChat(row: RawRow | undefined): Chat | null {

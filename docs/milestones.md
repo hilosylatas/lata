@@ -71,9 +71,9 @@ Tradeoff: message text sits in the synced folder, readable by that service, whic
 
 ### 3c. Connect lata
 
-- [ ] Stop other local programs from using lata's socket to read messages ([#9](https://github.com/hilosylatas/lata/issues/9))
-- [ ] Give the front end its own Node executable, separate from the one with Full Disk Access
-- [ ] Local socket, limits on remote requests, and LaunchAgents ([#8](https://github.com/hilosylatas/lata/issues/8))
+- [x] Stop other local programs from reaching lata: hilo starts it and holds the only connection, so there is no socket ([#9](https://github.com/hilosylatas/lata/issues/9), [design](design.md#security))
+- [x] Limits on remote requests, enforced by lata ([#8](https://github.com/hilosylatas/lata/issues/8))
+- [ ] A LaunchAgent that starts both, checked against the real Messages database
 
 **Done when:** a cloud agent polls new texts unattended.
 
