@@ -29,7 +29,7 @@ A cloud agent messages a Claude Code session on the Mac (remote control), which 
 
 - [x] Poll once from a cloud agent, with the session limited to `list_messages_since` and `get_conversation` (no shell or file access)
 - [x] [Document the setup](remote-session.md), including what the agent may do: texts are untrusted, so anything beyond drafting needs the user's approval
-- [ ] Observe during 2b, as they come up: an unknown sender is withheld, SMS/RCS and mixed groups arrive correctly, and a repeat poll returns nothing already seen
+- [x] Observe during 2b, as they come up: an unknown sender is withheld, SMS/RCS and mixed groups arrive correctly, and a repeat poll returns nothing already seen
 
 This stays manual: the agent we tried (Claude Duet) reports that it can message another session only within ten minutes of something the user typed, so its scheduled runs can't reach a local session.
 
