@@ -63,9 +63,9 @@ Tradeoff: message text sits in the synced folder, readable by that service, whic
 
 ### 3b. The front end
 
-- [ ] Sandboxed process on the Mac, which can't read messages even if Node has Full Disk Access
-- [ ] Single-user OAuth (pre-registered clients, with a secret for Claude's hosted apps; S256 PKCE; 401 with protected-resource metadata), approved with a passkey
-- [ ] Prove the handshake with a trivial echo tool before wiring in lata
+- [x] Sandboxed process on the Mac, which can't read messages even if Node has Full Disk Access
+- [x] Single-user OAuth (pre-registered clients, with a secret for Claude's hosted apps; S256 PKCE; 401 with protected-resource metadata), approved with a passkey
+- [x] Prove the handshake with a trivial echo tool before wiring in lata
 
 **Done when:** Claude calls the echo tool on the Mac.
 
