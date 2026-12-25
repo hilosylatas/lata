@@ -24,6 +24,35 @@ export interface Config {
   exportStatePath: string;
   /** How long exported files are kept. */
   exportRetentionHours: number;
+  /** How many days back remote requests can read. */
+  remoteHistoryDays: number;
+  /** How many tool calls remote requests can make in any hour. */
+  remoteCallsPerHour: number;
+}
+
+function positive(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  defaultValue: number,
+): number {
+  const value = Number(env[name] || defaultValue);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`${name} must be a positive number`);
+  }
+  return value;
+}
+
+function whole(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  defaultValue: number,
+  max: number,
+): number {
+  const value = Number(env[name] || defaultValue);
+  if (!Number.isInteger(value) || value < 1 || value > max) {
+    throw new Error(`${name} must be a whole number from 1 to ${max}`);
+  }
+  return value;
 }
 
 function list(value: string | undefined): string[] {
@@ -52,10 +81,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (unknownSenders !== "withhold" && unknownSenders !== "show") {
     throw new Error("LATA_UNKNOWN_SENDERS must be withhold or show");
   }
-  const exportRetentionHours = Number(env.LATA_EXPORT_RETENTION_HOURS || "24");
-  if (!Number.isFinite(exportRetentionHours) || exportRetentionHours <= 0) {
-    throw new Error("LATA_EXPORT_RETENTION_HOURS must be a positive number");
-  }
   const settings = join(library, "Application Support", "lata");
   return {
     chatDbPath: env.LATA_CHAT_DB || join(library, "Messages", "chat.db"),
@@ -73,6 +98,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     exportDir: env.LATA_EXPORT_DIR || null,
     exportStatePath:
       env.LATA_EXPORT_STATE_FILE || join(settings, "export-state.json"),
-    exportRetentionHours,
+    exportRetentionHours: positive(env, "LATA_EXPORT_RETENTION_HOURS", 24),
+    remoteHistoryDays: whole(env, "LATA_REMOTE_HISTORY_DAYS", 7, 36_500),
+    remoteCallsPerHour: whole(env, "LATA_REMOTE_CALLS_PER_HOUR", 120, 100_000),
   };
 }

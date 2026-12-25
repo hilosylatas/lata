@@ -10,7 +10,7 @@ Standing rules for any coding agent working in this repo. Read `docs/design.md` 
 
 - TypeScript, ESM, Node 26 (Homebrew `node@26`). Avoid APIs that need a newer Node.
 - SQLite via the built-in `node:sqlite`. Avoid adding `better-sqlite3` or other native modules without prior discussion.
-- MCP via the official TypeScript SDK (`@modelcontextprotocol/sdk`), stdio transport for now.
+- MCP via the official TypeScript SDK (`@modelcontextprotocol/sdk`), over stdio only. Never listen on a socket: any program on the Mac could connect to it.
 - Keep dependencies few. Every new dependency needs a one-line justification in the PR or commit message.
 
 ## Hard rules
@@ -20,10 +20,11 @@ Standing rules for any coding agent working in this repo. Read `docs/design.md` 
 3. **Never log message content** at info level or above. Debug logging of bodies must be opt-in and off by default.
 4. **Tests use fixtures, not real user data.** Add synthetic `chat.db` fixtures and captured `attributedBody` blobs to `test/fixtures/`. Never commit real messages, phone numbers, or contact names.
 5. **Treat message text as untrusted input.** It's going to an LLM. Don't interpret it, execute it, or build commands from it.
+6. **Don't trust hilo's front end.** Limits on remote requests belong in `remote.ts` or below it, not in hilo.
 
 ## Conventions
 
-- Small, focused modules: `db/` (connection, queries), `decode/` (attributedBody, timestamps), `contacts/`, `tools/` (MCP tool handlers), `server.ts`.
+- Small, focused modules: `db/` (connection, queries), `decode/` (attributedBody, timestamps), `contacts/`, `tools/` (MCP tool handlers), `server.ts` (local clients), `remote.ts` (requests from the internet, through hilo).
 - Apple timestamps are nanoseconds since 2001-01-01 UTC. Convert at the boundary and return ISO 8601 strings.
 - Cursors are opaque strings to clients (base64 of the last `message.ROWID` is fine). Don't leak internal schema in tool outputs.
 - Tool outputs are for agents: compact JSON, stable field names, no decorative text.

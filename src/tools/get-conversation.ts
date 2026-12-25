@@ -3,7 +3,8 @@ import {
   decodeHistoryCursor,
   encodeHistoryCursor,
 } from "../cursor.ts";
-import { chatByGuid, messagesInChat } from "../db/queries.ts";
+import { chatByGuid, hasMessageSince, messagesInChat } from "../db/queries.ts";
+import { msToAppleTime } from "../decode/timestamp.ts";
 import { LataError } from "../errors.ts";
 import {
   type ChatOutput,
@@ -31,18 +32,26 @@ export function getConversation(
     chat: string;
     limit?: number | undefined;
     before?: string | undefined;
+    /** Unix milliseconds. Nothing sent before this can be read. */
+    sentAfter?: number | undefined;
   },
 ): ConversationResult {
   const limit = args.limit ?? DEFAULT_LIMIT;
   const before =
     args.before === undefined ? null : decodeHistoryCursor(args.before);
+  const oldest =
+    args.sentAfter === undefined ? null : msToAppleTime(args.sentAfter);
   const guid = decodeChatId(args.chat);
   const isKnown = context.senders.check();
 
   return context.chatDb.read((db) => {
-    const chat = guid === null ? null : chatByGuid(db, guid);
-    // Same answer for unknown and denied chats, so a denied one isn't revealed.
-    if (!chat || !context.chatFilter.allows(chat)) {
+    const found = guid === null ? null : chatByGuid(db, guid);
+    const chat = found && context.chatFilter.allows(found) ? found : null;
+    // Same answer for unknown, denied and quiet chats, after the same work. Ids
+    // can be guessed, so this must not reveal that one of the others exists.
+    const isRecent =
+      oldest === null || hasMessageSince(db, chat?.rowId ?? -1, oldest);
+    if (!chat || !isRecent) {
       throw new LataError(
         "Chat not found. Pass a chat_id from list_messages_since.",
       );
@@ -56,7 +65,7 @@ export function getConversation(
     let omitted = 0;
     let stopped = false;
 
-    const rows = messagesInChat(db, chat.rowId, before, MAX_SCAN);
+    const rows = messagesInChat(db, chat.rowId, before, oldest, MAX_SCAN);
     for (const row of rows) {
       if (messages.length === limit) {
         stopped = true;

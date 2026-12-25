@@ -8,6 +8,8 @@
   <key>ProgramArguments</key>
   <array>
     <string>/opt/homebrew/opt/node@26/bin/node</string>
+    <!-- Keeps other programs from opening a debugger in this one. -->
+    <string>--disable-sigusr1</string>
     <string>/path/to/lata/src/export-cli.ts</string>
   </array>
   <key>EnvironmentVariables</key>
