@@ -63,8 +63,8 @@ Tradeoff: message text sits in the synced folder, readable by that service, whic
 
 ### 3b. The front end
 
-- [ ] Sandboxed process on the Mac, without Full Disk Access
-- [ ] Single-user OAuth (pre-registered public clients, S256 PKCE, 401 with protected-resource metadata), approved with a passkey
+- [ ] Sandboxed process on the Mac, which can't read messages even if Node has Full Disk Access
+- [ ] Single-user OAuth (pre-registered clients, with a secret for Claude's hosted apps; S256 PKCE; 401 with protected-resource metadata), approved with a passkey
 - [ ] Prove the handshake with a trivial echo tool before wiring in lata
 
 **Done when:** Claude calls the echo tool on the Mac.
@@ -72,6 +72,7 @@ Tradeoff: message text sits in the synced folder, readable by that service, whic
 ### 3c. Connect lata
 
 - [ ] Stop other local programs from using lata's socket to read messages ([#9](https://github.com/hilosylatas/lata/issues/9))
+- [ ] Give the front end its own Node executable, separate from the one with Full Disk Access
 - [ ] Local socket, limits on remote requests, and LaunchAgents ([#8](https://github.com/hilosylatas/lata/issues/8))
 
 **Done when:** a cloud agent polls new texts unattended.
