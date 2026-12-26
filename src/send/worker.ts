@@ -7,8 +7,10 @@ import {
   chatParticipants,
   directChats,
   latestRowId,
+  type MessageRow,
   messageByGuid,
-  ownMessagesInChat,
+  messagesInChatAfter,
+  sentBetween,
 } from "../db/queries.ts";
 import { msToAppleTime } from "../decode/timestamp.ts";
 import { LataError } from "../errors.ts";
@@ -23,8 +25,12 @@ import { findSent, type Outcome, outcomeOf } from "./verify.ts";
 const sleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** Most of the user's own messages to look through for a reply. */
-const MAX_REPLIES = 1000;
+/** Most messages to look through for a reply in each chat. */
+const MAX_REPLIES = 2000;
+/** How far apart the dates of the two copies of a reply can be. */
+const COPIES_NS = 5_000_000_000n;
+/** How many messages, in any chat, can come between the two copies. */
+const COPIES_ROWS = 1000;
 /** The phone's clock can be behind the Mac's. */
 const CLOCK_MS = 60_000;
 
@@ -167,6 +173,12 @@ export class SendWorker {
   /**
    * Looks for the user's answers to texts that asked for approval. Only what
    * the user sent by iMessage, in a chat with themselves, counts.
+   *
+   * Messages usually stores such a text twice: as sent, and as received. It can
+   * leave out the first, so either counts, but only once.
+   *
+   * What lata sends for an agent to an address that it doesn't know is the
+   * user's also comes back as a received copy. That one never counts.
    */
   #readReplies(): void {
     const { approval } = this.#config;
@@ -175,8 +187,10 @@ export class SendWorker {
     if (!last) return;
     const open = this.#outbox.approvals();
     const sentByLata = this.#outbox.knownGuids();
+    // Before chat.db, so that nothing can be sent and finished in between.
+    const beingSent = new Set(this.#outbox.textsBeingSent().map(readAnswer));
     const own = [...this.#own.all()];
-    const { asked, latest, replies } = this.#chatDb.read((db) => {
+    const { asked, latest, after, found } = this.#chatDb.read((db) => {
       const place = <T extends Asked>(entry: T) => {
         const notice = entry.noticeGuid && messageByGuid(db, entry.noticeGuid);
         return {
@@ -190,10 +204,10 @@ export class SendWorker {
       const asked = open.map(place);
       const latest = place(last);
       const after = Math.min(latest.after, ...asked.map(({ after }) => after));
-      const replies = own
+      const found = own
         .flatMap((handle) => directChats(db, handle))
         .flatMap((chat) =>
-          ownMessagesInChat(db, chat.rowId, after, MAX_REPLIES),
+          messagesInChatAfter(db, chat.rowId, after - COPIES_ROWS, MAX_REPLIES),
         )
         .filter(
           (row) =>
@@ -206,14 +220,45 @@ export class SendWorker {
           rowId: row.rowId,
           guid: row.guid,
           date: row.date,
+          isFromMe: row.isFromMe,
+          sender: row.sender,
           answer: readAnswer(messageText(row)),
         }))
+        .filter(({ answer }) => answer !== null)
         .sort((a, b) => a.rowId - b.rowId);
-      return { asked, latest, replies };
+      const guids = new Set(found.map(({ guid }) => guid));
+      const isSentElsewhere = ({ date, answer }: (typeof found)[number]) =>
+        sentBetween(
+          db,
+          after - COPIES_ROWS,
+          date - COPIES_NS,
+          date + COPIES_NS,
+        ).some(
+          (row) =>
+            !guids.has(row.guid) && readAnswer(messageText(row)) === answer,
+        );
+      return {
+        asked,
+        latest,
+        after,
+        found: found.filter((row) => row.isFromMe || !isSentElsewhere(row)),
+      };
     });
+    const replies = found.filter((row) => this.#isFromUser(row));
     const waiting = new Set(asked);
-    for (const { rowId, guid, date, answer } of replies) {
-      if (answer === null || this.#outbox.isAnswered(guid)) continue;
+    for (const { rowId, guid, date, isFromMe, answer } of replies) {
+      if (rowId <= after || this.#outbox.isAnswered(guid)) continue;
+      // It may be lata's own. Once that is sent, lata can tell.
+      if (beingSent.has(answer)) continue;
+      const isSecondCopy = replies.some(
+        (other) =>
+          other.rowId < rowId &&
+          other.isFromMe !== isFromMe &&
+          other.answer === answer &&
+          other.date - date <= COPIES_NS &&
+          date - other.date <= COPIES_NS,
+      );
+      if (isSecondCopy) continue;
       const about = [...waiting].find((entry) => {
         if (rowId <= entry.after) return false;
         if (answer === entry.code) return date >= entry.since;
@@ -239,6 +284,18 @@ export class SendWorker {
         this.#outbox.answer(say(ANSWERS.unmatched));
       }
     }
+  }
+
+  /**
+   * A received text counts only if it came from an address that the user still
+   * uses. This trusts Apple to check who sends an iMessage. The sender of an
+   * SMS is easy to fake, so the caller must rule those out.
+   */
+  #isFromUser({
+    isFromMe,
+    sender,
+  }: Pick<MessageRow, "isFromMe" | "sender">): boolean {
+    return isFromMe || this.#own.isCurrent(sender);
   }
 
   #approve(requestId: string, answer: Answer): void {

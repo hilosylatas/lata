@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { AddressBook } from "../contacts/address-book.ts";
+import { normalizeHandle } from "../contacts/normalize.ts";
 import { encodeChatId } from "../cursor.ts";
 import type { ChatDb } from "../db/connection.ts";
 import {
@@ -10,13 +11,14 @@ import {
   chatParticipants,
   type MessageRow,
   messageInChat,
+  ownAddresses,
 } from "../db/queries.ts";
 import { decodeAttributedBody } from "../decode/attributed-body.ts";
 import { decodeReaction } from "../decode/reaction.ts";
 import { appleTimeToIso } from "../decode/timestamp.ts";
 import { type ChatFilter, isNoise } from "../filters.ts";
 import type { FilterTarget, SavedFilters } from "../saved-filters.ts";
-import { hasApprovalLink } from "../send/approval.ts";
+import { hasApprovalLink, readAnswer } from "../send/approval.ts";
 import type { SenderCheck, Senders } from "../senders.ts";
 
 export interface ToolContext {
@@ -141,6 +143,7 @@ export class MessageFormatter {
   readonly #isFiltered: (target: FilterTarget) => boolean;
   readonly #chats = new Map<number, Chat | null>();
   readonly #chatOutputs = new Map<number, ChatOutput>();
+  #own: Set<string> | undefined;
 
   /**
    * `oldest` is the Apple time before which no message may be shown.
@@ -190,8 +193,7 @@ export class MessageFormatter {
     if (reaction) return this.#output(row, null, [], reaction);
     if (isNoise(row)) return null;
     const text = messageText(row);
-    // It has the key to what is waiting for the user's approval.
-    if (hasApprovalLink(text)) return null;
+    if (this.#isAboutApproval(text, row.chatRowId)) return null;
 
     const attachments = row.hasAttachments
       ? attachmentTypes(this.#db, row.rowId)
@@ -205,6 +207,28 @@ export class MessageFormatter {
       !row.attributedBody;
     if (isEmpty) return null;
     return this.#output(row, text, attachments);
+  }
+
+  /**
+   * Agents see neither the text that asks the user to approve, which has a key,
+   * nor the user's reply. The code only says which request a reply is about,
+   * but it could still be waiting.
+   */
+  #isAboutApproval(text: string | null, chatRowId: number | null): boolean {
+    if (hasApprovalLink(text)) return true;
+    if (readAnswer(text) === null || chatRowId === null) return false;
+    const chat = this.chat(chatRowId);
+    return chat !== null && !chat.isGroup && this.#isOwn(chat.identifier);
+  }
+
+  /** Slow the first time, so check anything else before this. */
+  #isOwn(handle: string): boolean {
+    const normalize = (raw: string) =>
+      normalizeHandle(raw, this.#context.defaultCountryCode);
+    this.#own ??= new Set(
+      ownAddresses(this.#db).map(({ address }) => normalize(address)),
+    );
+    return this.#own.has(normalize(handle));
   }
 
   #output(
@@ -250,7 +274,7 @@ export class MessageFormatter {
       (target.isFromMe || this.#isKnown(target.sender)) &&
       (this.#oldest === null || target.date >= this.#oldest);
     const original = canRead ? messageText(target) : null;
-    const text = hasApprovalLink(original) ? null : original;
+    const text = this.#isAboutApproval(original, chat.rowId) ? null : original;
     const isFiltered = this.#isFiltered({
       sender: target.isFromMe ? null : target.sender,
       chatId: encodeChatId(chat.guid),

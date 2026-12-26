@@ -145,9 +145,9 @@ The user can also approve by replying to a text from lata. hilo carries what is 
 - **The ID is the hash of the encrypted batch,** so the front end can't swap it, even if it learns the key. The key keeps the front end from reading what is waiting.
 - **Recipients are sent in parts,** so that the page can show each name and number apart. In one line, names in Hebrew or Arabic can put a number next to the wrong person.
 - **The code says which batch the user read.** Another could take its place just before the reply, so `c` counts only if the user wrote it after the text about the current one was sent. The code isn't a secret that protects anything: what matters is who the reply is from.
-- **A reply counts only if** chat.db marks it as sent by the user, by iMessage, in a chat with themselves, after the text that asked. That can be the chat for any of their addresses, not only the one lata texted. Anyone who can send that could already text as the user.
+- **A reply counts only if** the user sent it by iMessage, in a chat with themselves, after the text that asked. That can be the chat for any of their addresses, not only the one lata texted. chat.db usually has two copies, one marked as sent by the user and one received, but sometimes only the second. So a received copy counts too, if it came from an address of the user's that has had messages in the last 30 days, because an older one may belong to someone else by now. That relies on Apple to check who sends an iMessage. The two copies count once, even if lata asks about something else in between. A received copy of what lata sent for an agent never counts. An SMS never counts, because its sender is easy to fake. Anyone who can send such a reply could already text as the user.
 - **Agents can't text any of the user's own addresses** while this is on. chat.db lists them in `destination_caller_id`. Even while it's off, agents can't send them just `c` or six digits, because another client that shares the outbox may be waiting for an answer.
-- **Agents never see the link.** The reading tools leave out any message that has one, in whatever chat.
+- **Agents never see the link, or the user's replies.** The reading tools leave out any message that has a link, in whatever chat, and any that is only `c` or six digits in the user's chats with themselves. A reply could hold a code that is still waiting, if lata hasn't seen it yet.
 - The text goes through the outbox, by iMessage only. If it certainly didn't go out, lata tells the agent why, and texts the user again only if the agent repeats the call. If that's unclear, it is never repeated. lata answers each reply once, so that a mistyped code doesn't look like silence. At most 5 requests an hour reach the user, so that an agent can't flood the user. The rest can be approved on the Mac.
 - **Remaining risk:** whoever controls the page's host could show a false list or leak a batch that is opened. They would also need to get a bad batch into the outbox.
 
@@ -155,7 +155,9 @@ Live test on macOS 27.3, with a text sent from the Mac to the user's own number:
 
 - The iPhone alerts on its lock screen, or on a paired Apple Watch instead when one is being worn.
 - A link of about 150 characters arrives whole.
-- Every message in that chat is stored twice: once with `is_from_me`, and again about 2 seconds later without it. A reply from the phone arrives within a second, and also has the `is_from_me` copy. A faked sender should look like the second copy, though that wasn't tried.
+- Every message in that chat is stored twice: once with `is_from_me`, and again about 2 seconds later without it. A reply from the phone arrives within a second.
+- Sometimes a reply from the phone has only the second copy, stored in the chat for the address it was sent from. It isn't known why. The phone was showing the user's number and email as two contacts, each with its own conversation.
+- Nobody has tried to fake a reply by iMessage.
 
 ### Outbox
 
