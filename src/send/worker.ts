@@ -2,13 +2,36 @@ import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import type { Config } from "../config.ts";
 import { BusyError, type ChatDb } from "../db/connection.ts";
-import { latestRowId } from "../db/queries.ts";
-import type { SendWithMessages, Service, Target } from "./messages-app.ts";
-import type { Item, Outbox } from "./outbox.ts";
+import {
+  chatByGuid,
+  chatParticipants,
+  directChats,
+  latestRowId,
+  messageByGuid,
+  ownMessagesInChat,
+} from "../db/queries.ts";
+import { msToAppleTime } from "../decode/timestamp.ts";
+import { LataError } from "../errors.ts";
+import { isNoise } from "../filters.ts";
+import { messageText } from "../tools/messages.ts";
+import { ANSWERS, readAnswer } from "./approval.ts";
+import type { SendWithMessages, Service } from "./messages-app.ts";
+import type { Answer, Asked, Item, Outbox, Paused } from "./outbox.ts";
+import { OwnAddresses } from "./own-addresses.ts";
 import { findSent, type Outcome, outcomeOf } from "./verify.ts";
 
 const sleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Most of the user's own messages to look through for a reply. */
+const MAX_REPLIES = 1000;
+/** The phone's clock can be behind the Mac's. */
+const CLOCK_MS = 60_000;
+
+type WorkerConfig = Pick<
+  Config,
+  "approval" | "defaultCountryCode" | "sendGapSeconds" | "sendPauseAfter"
+>;
 
 export interface Timing {
   /** How often to look for something to send. */
@@ -42,11 +65,28 @@ const UNCONFIRMED: Result = {
   guid: null,
 };
 
-/** An iMessage to a phone number can fall back to SMS or RCS. */
-function servicesFor(target: Target): Service[] {
-  return target.kind === "person" && target.handle.startsWith("+")
+/**
+ * An iMessage to a phone number can fall back to SMS or RCS. A text to the user
+ * can't, because it holds a key, and only a reply by iMessage counts.
+ */
+function servicesFor({ target, isNotice }: Item): Service[] {
+  return !isNotice && target.kind === "person" && target.handle.startsWith("+")
     ? ["iMessage", "SMS"]
     : ["iMessage"];
+}
+
+/** Whether a group has someone who wasn't in it when the text was added. */
+function hasNewMember(
+  db: Parameters<typeof chatByGuid>[0],
+  { target, members }: Item,
+): boolean {
+  if (target.kind === "person") return false;
+  const chat = chatByGuid(db, target.guid);
+  const known = new Set(members);
+  return (
+    chat !== null &&
+    chatParticipants(db, chat.rowId).some((handle) => !known.has(handle))
+  );
 }
 
 /** Sends what is in the outbox, one text at a time, and checks each one. */
@@ -54,11 +94,9 @@ export class SendWorker {
   readonly #outbox: Outbox;
   readonly #chatDb: ChatDb;
   readonly #send: SendWithMessages;
-  readonly #config: Pick<
-    Config,
-    "defaultCountryCode" | "sendGapSeconds" | "sendPauseAfter"
-  >;
+  readonly #config: WorkerConfig;
   readonly #timing: Timing;
+  readonly #own: OwnAddresses;
   readonly #owner = randomUUID();
   /** The texts being worked on, by item id. */
   readonly #busy = new Map<number, Promise<void>>();
@@ -68,10 +106,7 @@ export class SendWorker {
     outbox: Outbox;
     chatDb: ChatDb;
     send: SendWithMessages;
-    config: Pick<
-      Config,
-      "defaultCountryCode" | "sendGapSeconds" | "sendPauseAfter"
-    >;
+    config: WorkerConfig;
     timing?: Partial<Timing>;
   }) {
     this.#outbox = options.outbox;
@@ -79,6 +114,11 @@ export class SendWorker {
     this.#send = options.send;
     this.#config = options.config;
     this.#timing = { ...TIMING, ...options.timing };
+    this.#own = new OwnAddresses(
+      options.chatDb,
+      options.config.approval?.notify ?? null,
+      options.config.defaultCountryCode,
+    );
   }
 
   /**
@@ -101,6 +141,11 @@ export class SendWorker {
 
   #next(): void {
     try {
+      this.#readReplies();
+    } catch (error) {
+      this.#logProblem(error);
+    }
+    try {
       for (const item of this.#outbox.recover(
         this.#owner,
         new Set(this.#busy.keys()),
@@ -116,6 +161,92 @@ export class SendWorker {
       if (item) this.#track(item, this.#deliver(item));
     } catch (error) {
       this.#logProblem(error);
+    }
+  }
+
+  /**
+   * Looks for the user's answers to texts that asked for approval. Only what
+   * the user sent by iMessage, in a chat with themselves, counts.
+   */
+  #readReplies(): void {
+    const { approval } = this.#config;
+    if (!approval) return;
+    const last = this.#outbox.lastAsked();
+    if (!last) return;
+    const open = this.#outbox.approvals();
+    const sentByLata = this.#outbox.knownGuids();
+    const own = [...this.#own.all()];
+    const { asked, latest, replies } = this.#chatDb.read((db) => {
+      const place = <T extends Asked>(entry: T) => {
+        const notice = entry.noticeGuid && messageByGuid(db, entry.noticeGuid);
+        return {
+          ...entry,
+          after: notice ? notice.rowId : entry.baseline,
+          sentAt: notice ? notice.date : msToAppleTime(entry.askedAt),
+          // iCloud can add an old message long after it was sent.
+          since: msToAppleTime(entry.askedAt - CLOCK_MS),
+        };
+      };
+      const asked = open.map(place);
+      const latest = place(last);
+      const after = Math.min(latest.after, ...asked.map(({ after }) => after));
+      const replies = own
+        .flatMap((handle) => directChats(db, handle))
+        .flatMap((chat) =>
+          ownMessagesInChat(db, chat.rowId, after, MAX_REPLIES),
+        )
+        .filter(
+          (row) =>
+            row.service === "iMessage" &&
+            !row.isScheduled &&
+            !isNoise(row) &&
+            !sentByLata.has(row.guid),
+        )
+        .map((row) => ({
+          rowId: row.rowId,
+          guid: row.guid,
+          date: row.date,
+          answer: readAnswer(messageText(row)),
+        }))
+        .sort((a, b) => a.rowId - b.rowId);
+      return { asked, latest, replies };
+    });
+    const waiting = new Set(asked);
+    for (const { rowId, guid, date, answer } of replies) {
+      if (answer === null || this.#outbox.isAnswered(guid)) continue;
+      const about = [...waiting].find((entry) => {
+        if (rowId <= entry.after) return false;
+        if (answer === entry.code) return date >= entry.since;
+        // It doesn't say which request it is about. It could be an earlier one,
+        // unless the user wrote it after the text about this one.
+        return answer === "c" && !entry.isSending && date > entry.sentAt;
+      });
+      const say = (text: Answer["text"]) => ({
+        guid,
+        handle: approval.notify,
+        text,
+      });
+      if (about) {
+        waiting.delete(about);
+        if (answer === "c") {
+          this.#outbox.decline(about.requestId, say(ANSWERS.cancelled));
+        } else this.#approve(about.requestId, say(ANSWERS.approved));
+      } else if (
+        // Until lata has found the latest text, it can't tell.
+        !latest.isSending &&
+        date >= latest.since
+      ) {
+        this.#outbox.answer(say(ANSWERS.unmatched));
+      }
+    }
+  }
+
+  #approve(requestId: string, answer: Answer): void {
+    try {
+      this.#outbox.approve(requestId, answer);
+    } catch (error) {
+      // Another lata saw the reply first, or the user answered on the Mac.
+      if (!(error instanceof LataError)) throw error;
     }
   }
 
@@ -150,7 +281,7 @@ export class SendWorker {
     }, this.#timing.touchMs);
     try {
       let result = UNCONFIRMED;
-      for (const service of servicesFor(item.target)) {
+      for (const service of servicesFor(item)) {
         const attempt = await this.#attempt(item, service);
         // Already back in the outbox, or taken over.
         if (!attempt) return;
@@ -169,12 +300,20 @@ export class SendWorker {
     if (text === null) return UNCONFIRMED;
     let after: number;
     try {
-      after = this.#chatDb.read(latestRowId);
+      const { latest, isChanged } = this.#chatDb.read((db) => ({
+        latest: latestRowId(db),
+        isChanged: hasNewMember(db, item),
+      }));
+      if (isChanged) {
+        this.#outbox.drop(item, this.#owner, "group_changed");
+        return null;
+      }
+      after = latest;
     } catch (error) {
       // Without this, there would be no way to tell what happened. If the
       // database is only busy, the text gets another turn.
       const reason = error instanceof BusyError ? null : "messages_unreadable";
-      this.#outbox.release(item, this.#owner, reason);
+      this.#putBack(item, reason);
       return null;
     }
     if (!this.#outbox.begin(item, this.#owner, after, this.#gapMs())) {
@@ -186,13 +325,22 @@ export class SendWorker {
     const result = await this.#watch(item, after, waitMs);
     if (result) return result;
     if (answer === "not_permitted") {
-      this.#outbox.release(item, this.#owner, "not_permitted");
+      this.#putBack(item, "not_permitted");
       return null;
     }
     if (answer === "not_found") {
       return { outcome: "failed", service, guid: null };
     }
     return UNCONFIRMED;
+  }
+
+  /** For a text that certainly wasn't sent. */
+  #putBack(item: Item, reason: Paused | null): void {
+    if (item.isNotice && reason) {
+      this.#outbox.drop(item, this.#owner, "failed", reason);
+    } else {
+      this.#outbox.release(item, this.#owner, reason);
+    }
   }
 
   /** Returns null if no message appeared. */

@@ -16,6 +16,7 @@ import { decodeReaction } from "../decode/reaction.ts";
 import { appleTimeToIso } from "../decode/timestamp.ts";
 import { type ChatFilter, isNoise } from "../filters.ts";
 import type { FilterTarget, SavedFilters } from "../saved-filters.ts";
+import { hasApprovalLink } from "../send/approval.ts";
 import type { SenderCheck, Senders } from "../senders.ts";
 
 export interface ToolContext {
@@ -189,6 +190,8 @@ export class MessageFormatter {
     if (reaction) return this.#output(row, null, [], reaction);
     if (isNoise(row)) return null;
     const text = messageText(row);
+    // It has the key to what is waiting for the user's approval.
+    if (hasApprovalLink(text)) return null;
 
     const attachments = row.hasAttachments
       ? attachmentTypes(this.#db, row.rowId)
@@ -246,7 +249,8 @@ export class MessageFormatter {
     const canRead =
       (target.isFromMe || this.#isKnown(target.sender)) &&
       (this.#oldest === null || target.date >= this.#oldest);
-    const text = canRead ? messageText(target) : null;
+    const original = canRead ? messageText(target) : null;
+    const text = hasApprovalLink(original) ? null : original;
     const isFiltered = this.#isFiltered({
       sender: target.isFromMe ? null : target.sender,
       chatId: encodeChatId(chat.guid),

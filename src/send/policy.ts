@@ -14,7 +14,9 @@ import { isNoise } from "../filters.ts";
 import { parseRecipient, type Recipients } from "../recipients.ts";
 import { Senders } from "../senders.ts";
 import { MAX_SCAN, type ToolContext } from "../tools/messages.ts";
+import { readAnswer } from "./approval.ts";
 import type { Target } from "./messages-app.ts";
+import { OwnAddresses } from "./own-addresses.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_TEXT = 2000;
@@ -75,11 +77,13 @@ export class SendPolicy {
   readonly #recipients: Recipients;
   readonly #senders: Senders;
   readonly #replyMs: number;
+  readonly #canApproveByText: boolean;
+  readonly #own: OwnAddresses;
 
   constructor(
     config: Pick<
       Config,
-      "allowedSendersPath" | "defaultCountryCode" | "sendReplyDays"
+      "allowedSendersPath" | "approval" | "defaultCountryCode" | "sendReplyDays"
     >,
     context: ToolContext,
     recipients: Recipients,
@@ -93,6 +97,12 @@ export class SendPolicy {
       context.contacts,
     );
     this.#replyMs = config.sendReplyDays * DAY_MS;
+    this.#canApproveByText = config.approval !== null;
+    this.#own = new OwnAddresses(
+      context.chatDb,
+      config.approval?.notify ?? null,
+      config.defaultCountryCode,
+    );
   }
 
   /** Accepts a chat_id, phone number or email. */
@@ -115,11 +125,40 @@ export class SendPolicy {
   #person(raw: string): Target {
     const { chatFilter, defaultCountryCode } = this.#context;
     const handle = parseRecipient(raw, defaultCountryCode);
+    if (this.#canApproveByText && this.#own.all().has(handle)) {
+      throw new LataError(
+        "Agents can't text the user's own number or email, because the user approves texts by replying there.",
+      );
+    }
     const chat = { guid: "", identifier: handle, isGroup: false };
     if (chatFilter.denies(chat)) {
       throw new LataError("The user doesn't allow texts to this recipient.");
     }
     return { kind: "person", handle };
+  }
+
+  /**
+   * Refuses a text to the user that would look like the user's own answer.
+   * This applies even if approving by text is off here, because another client
+   * that shares the outbox can have it on.
+   */
+  checkNotAnswer(target: Target, text: string): void {
+    if (target.kind !== "person" || readAnswer(text) === null) return;
+    if (this.#own.all().has(target.handle)) {
+      throw new LataError(
+        "Agents can't text the user something that looks like an answer to an approval request.",
+      );
+    }
+  }
+
+  /** Who is in a group now. Null for a person. */
+  members(target: Target): string[] | null {
+    if (target.kind === "person") return null;
+    return this.#context.chatDb.read((db) =>
+      this.#chats(db, target).flatMap((chat) =>
+        chatParticipants(db, chat.rowId),
+      ),
+    );
   }
 
   /** Whether an agent can text them without approval. */
@@ -156,8 +195,9 @@ export class SendPolicy {
   /**
    * Says who would get a text, for the user to check. A group's name isn't
    * enough, because several can share one and any member can change it.
+   * `members` are the ones it had when the send was added.
    */
-  describe(target: Target): string {
+  describe(target: Target, members: string[] | null): string {
     const { chatDb, contacts } = this.#context;
     const name = (handle: string) => {
       const known = contacts.nameFor(handle);
@@ -167,7 +207,7 @@ export class SendPolicy {
     return chatDb.read((db) => {
       const [chat] = this.#chats(db, target);
       if (!chat) return "A group that no longer exists";
-      const members = chatParticipants(db, chat.rowId).map(name);
+      const names = (members ?? chatParticipants(db, chat.rowId)).map(name);
       const date = appleTimeToIso(lastUsed(db, chat.rowId))?.slice(0, 10);
       const used = date ? `last used ${date}` : "never used";
       // Last and in quotes, so that it can't pass for anything else.
@@ -175,7 +215,7 @@ export class SendPolicy {
         .replaceAll('"', "")
         .slice(0, 100);
       return oneLine(
-        `Group of ${members.length}, ${used}. Members: ${members.join(", ")}.${title ? ` Name, set by any member: "${title}"` : ""}`,
+        `Group of ${names.length}, ${used}. Members: ${names.join(", ")}.${title ? ` Name, set by any member: "${title}"` : ""}`,
       );
     });
   }

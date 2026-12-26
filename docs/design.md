@@ -96,7 +96,7 @@ Without hilo, `src/export-cli.ts` can write new messages to a synced folder for 
 
 ## Send path
 
-Agents on the Mac can send when the user turns it on. Approval from a phone and sending by remote agents come later ([milestone 4](milestones.md#4-run-sending-verified)). What this says about Messages comes from live tests on macOS 27.3, plus counts of past sends.
+Agents on the Mac can send when the user turns it on. Sending by remote agents comes later ([milestone 4](milestones.md#4-run-sending-verified)). What this says about Messages comes from live tests on macOS 27.3, plus counts of past sends.
 
 ### Sending
 
@@ -130,14 +130,38 @@ A text could try to talk an agent into sending something, so the agent doesn't d
 - **Anyone else** needs approval, unless every person in the conversation is an allowed recipient. That list is separate from allowed senders, and only the user can change it, on the Mac.
 - **A batch** goes out without approval only if every text in it could. Otherwise the user approves all of it once.
 - **An hourly limit** applies to texts sent without approval. Extra ones wait for approval instead of being refused.
+- **Only one request can wait for approval at a time.** Another gets an error that names it. The user can deal with the first one, or have the agent submit the new one again with `replaces`, which cancels the first. Naming it means that an agent can't discard something it doesn't know about. Whatever needs no approval still goes out.
 - The user sees each recipient's name and number, a group's members, and the exact text. Invisible characters are refused, except where emoji or a script needs them, and each line of a text is marked, so that a text can't hide something or pass for another recipient.
+- **A group's members are saved with the request,** and compared with the current ones just before sending. If someone has joined, that text isn't sent, and the rest of the batch goes on. Someone leaving changes nothing. lata knows only the members that Messages on the Mac has recorded, so someone who joined moments ago can be missed.
+
+### Approval from a phone
+
+The user can also approve by replying to a text from lata. hilo carries what is waiting to the phone, but lata doesn't trust hilo's front end. If hilo served the approval page itself, someone who broke into it could show one batch and have another approved, whatever the user signed with, because a passkey prompt can't show what is being signed.
+
+1. lata encrypts the recipients and texts with a new key, and texts the user a count, a 6-digit code and a link. The link points to a static page that hilo doesn't serve. The part after the `#`, which browsers don't send to the page's host, holds the format version, hilo's hostname, the batch's ID and the key.
+2. The page gets the encrypted batch from hilo by its ID, checks it, decrypts it and shows it.
+3. The user replies with the code to approve that batch, or `c` to cancel it. lata reads the reply from chat.db.
+
+- **The ID is the hash of the encrypted batch,** so the front end can't swap it, even if it learns the key. The key keeps the front end from reading what is waiting.
+- **The code says which batch the user read.** Another could take its place just before the reply, so `c` counts only if the user wrote it after the text about the current one was sent. The code isn't a secret that protects anything: what matters is who the reply is from.
+- **A reply counts only if** chat.db marks it as sent by the user, by iMessage, in a chat with themselves, after the text that asked. That can be the chat for any of their addresses, not only the one lata texted. Anyone who can send that could already text as the user.
+- **Agents can't text any of the user's own addresses** while this is on. chat.db lists them in `destination_caller_id`. Even while it's off, agents can't send them just `c` or six digits, because another client that shares the outbox may be waiting for an answer.
+- **Agents never see the link.** The reading tools leave out any message that has one, in whatever chat.
+- The text goes through the outbox, by iMessage only. If it certainly didn't go out, lata tells the agent why, and texts the user again only if the agent repeats the call. If that's unclear, it is never repeated. lata answers each reply once, so that a mistyped code doesn't look like silence. At most 5 requests an hour reach the user, so that an agent can't flood the user. The rest can be approved on the Mac.
+- **Remaining risk:** whoever controls the page's host could show a false list or leak a batch that is opened. They would also need to get a bad batch into the outbox.
+
+Live test on macOS 27.3, with a text sent from the Mac to the user's own number:
+
+- The iPhone alerts on its lock screen, or on a paired Apple Watch instead when one is being worn.
+- A link of about 150 characters arrives whole.
+- Every message in that chat is stored twice: once with `is_from_me`, and again about 2 seconds later without it. A reply from the phone arrives within a second, and also has the `is_from_me` copy. A faked sender should look like the second copy, though that wasn't tried.
 
 ### Outbox
 
 Texts wait in a small SQLite file that only the user can read, because several lata processes can run at once. Each text is deleted once it has a result.
 
 - Texts go out one at a time, 10 to 20 seconds apart. A single text goes ahead of a batch. The same text to the same person waits until the first has a result, or one message could count for both.
-- A batch pauses after three texts in a row fail or are unclear, or at once if macOS doesn't let lata control Messages.
+- A batch pauses after three texts in a row fail or are unclear, or at once if macOS doesn't let lata control Messages. Approving something the user had paused also resumes it.
 - lata notes its place in chat.db before asking Messages to send. If it stops midway, the next lata looks for the message, and never sends it again. A text that never got that far goes back in the queue.
 - Whatever hasn't been sent a day after it was added or approved expires.
 - Each request has an ID that the client chooses. Repeating a call returns the first result. IDs are remembered for 30 days.
@@ -156,7 +180,7 @@ Texts wait in a small SQLite file that only the user can read, because several l
 - **lata has no socket.** Any program running as the same user could connect to one and borrow lata's folder access, and file permissions wouldn't help. The pipe between lata and the front end has no name or address that another program could open. Such a program could also open a debugger in lata by sending it a signal, unless Node runs with `--disable-sigusr1`. hilo's launcher sets that, and so do the commands in lata's docs. lata can't enforce it when something else starts it.
 - **Other programs on the Mac are still a risk.** Folder access is granted to Node, so a program running as the user can have launchd run its own script with that Node. It could also change lata's code or Homebrew's files. Only a signed app that contains lata would fix this ([hilo #14](https://github.com/hilosylatas/hilo/issues/14)).
 - The front end shares the launcher's Node, so its sandbox is what keeps it away from Messages. A second copy of Node wouldn't add much, because we expect macOS to apply the launching job's access to the programs it starts.
-- lata doesn't fully trust the front end, because someone who breaks into it could make calls that look authorized. For remote requests, lata itself must enforce: read tools only, chat lists, unknown senders withheld, a limit on how far back they can read, a rate limit, and an access log without message content. `src/remote.ts` does this. Cursors and chat IDs can be forged, so the history limit goes by each message's date, and a chat with nothing recent looks the same as one that doesn't exist.
+- lata doesn't fully trust the front end, because someone who breaks into it could make calls that look authorized. For remote requests, lata itself must enforce: read tools only, chat lists, unknown senders withheld, a limit on how far back they can read, a rate limit, and an access log without message content. `src/remote.ts` does this. The front end can also ask for an encrypted batch by its ID, for [approval from a phone](#approval-from-a-phone), which it can't read or change. Those lookups have their own limit, only read the outbox, and add at most one line a minute to the log. A flood of them could stop the page from loading for a while, but not reveal or approve anything. Cursors and chat IDs can be forged, so the history limit goes by each message's date, and a chat with nothing recent looks the same as one that doesn't exist.
 - No message content in logs by default.
 
 ## Prior art

@@ -112,9 +112,12 @@ New group chats, attachments and sending reactions are not included.
 
 ### 4c. Approval from a phone
 
-- [ ] Approval page in hilo that shows every recipient and text
-- [ ] lata checks the passkey itself, for exactly what was approved
-- [ ] Text the user when something is waiting for approval
+The user gets a text with a link and a code, and replies to approve. hilo isn't trusted to show what is waiting ([design](design.md#approval-from-a-phone)).
+
+- [x] Live test: a text to yourself alerts the phone, and lata can recognize the reply
+- [x] Text the user when something is waiting for approval, and read the reply
+- [ ] hilo passes on what is waiting, encrypted
+- [ ] Page outside hilo that checks it, and shows every recipient and text
 
 **Done when:** the user approves a batch from a phone, away from the Mac.
 

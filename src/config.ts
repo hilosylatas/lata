@@ -1,5 +1,18 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { parseRecipient } from "./recipients.ts";
+
+/** How the user approves sends from a phone. */
+export interface ApprovalConfig {
+  /** The user's own number or email. Replies there approve and cancel. */
+  notify: string;
+  /** Where the user's hilo is. */
+  host: string;
+  /** The page that shows what is waiting. */
+  page: string;
+}
+
+const APPROVAL_PAGE = "https://etiqueta.hilosylatas.dev/";
 
 export interface Config {
   chatDbPath: string;
@@ -42,6 +55,8 @@ export interface Config {
   sendBatchSize: number;
   /** A batch pauses after this many texts in a row don't go through. */
   sendPauseAfter: number;
+  /** Null when the user can approve only on the Mac. */
+  approval: ApprovalConfig | null;
   /** Where texts wait to be sent. */
   outboxPath: string;
   /** Where people whom agents can text without approval are saved. */
@@ -93,6 +108,33 @@ function list(value: string | undefined): string[] {
     .split(",")
     .map((entry) => entry.trim())
     .filter((entry) => entry !== "");
+}
+
+function approvalConfig(
+  env: NodeJS.ProcessEnv,
+  countryCode: string,
+): ApprovalConfig | null {
+  const { LATA_NOTIFY: notify, LATA_HILO_HOST: host } = env;
+  if (!notify && !host) return null;
+  if (!notify || !host) {
+    throw new Error("Set LATA_NOTIFY and LATA_HILO_HOST together");
+  }
+  if (!/^(?=.{1,253}$)[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(host)) {
+    throw new Error("LATA_HILO_HOST must be a hostname, without https://");
+  }
+  const page = env.LATA_APPROVAL_PAGE || APPROVAL_PAGE;
+  const url = URL.parse(page);
+  const isSafe = url?.protocol === "https:" || url?.hostname === "localhost";
+  if (!url || !isSafe || url.hash || /\s/.test(page)) {
+    throw new Error("LATA_APPROVAL_PAGE must be an https address without a #");
+  }
+  let handle: string;
+  try {
+    handle = parseRecipient(notify, countryCode);
+  } catch {
+    throw new Error("LATA_NOTIFY must be your own phone number or email");
+  }
+  return { notify: handle, host: host.toLowerCase(), page: url.href };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -158,6 +200,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     sendPerHour: whole(env, "LATA_SEND_PER_HOUR", 10, 1000),
     sendBatchSize: whole(env, "LATA_SEND_BATCH_SIZE", 100, 1000),
     sendPauseAfter: whole(env, "LATA_SEND_PAUSE_AFTER", 3, 1000),
+    approval: approvalConfig(env, defaultCountryCode),
     outboxPath,
     allowedRecipientsPath:
       env.LATA_ALLOWED_RECIPIENTS_FILE ||

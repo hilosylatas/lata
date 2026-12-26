@@ -11,13 +11,17 @@ import { z } from "zod";
 import { loadConfig } from "./config.ts";
 import { createContext } from "./context.ts";
 import { LataError } from "./errors.ts";
+import { Outbox } from "./send/outbox.ts";
 import {
   READ_INPUTS,
   type ReadResult,
   registerReadTools,
 } from "./tools/read-tools.ts";
 
-const HOUR_MS = 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
+/** The user needs one each time they open the page. */
+const LOOKUPS_PER_MINUTE = 20;
 /** Far more than any real request needs. */
 const MAX_INPUT_BYTES = 256 * 1024;
 
@@ -67,6 +71,41 @@ function countCall(): string | null {
   return null;
 }
 
+/** Tells the page to try again soon, not that the batch is gone. */
+const TRY_AGAIN = { sealed: null, try_again: true };
+
+/** When each lookup of an approval in the last minute was made. */
+let lookups: number[] = [];
+/** How lookups went since the last line in the log about them. */
+let outcomes = new Map<string, number>();
+let loggedAt = -Infinity;
+
+/** Strangers can cause lookups, so they get at most one line a minute. */
+function logLookup(outcome: string): void {
+  outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
+  const now = performance.now();
+  if (now - loggedAt < MINUTE_MS) return;
+  const counts = [...outcomes].map(([name, count]) => `${count} ${name}`);
+  log(`approval/get: ${counts.join(", ")}`);
+  outcomes = new Map();
+  loggedAt = now;
+}
+
+/**
+ * Counts a lookup, or refuses it. They have a limit of their own, or strangers
+ * could use up the agents' calls.
+ */
+function countLookup(): boolean {
+  const now = performance.now();
+  lookups = lookups.filter((time) => now - time < MINUTE_MS);
+  if (lookups.length >= LOOKUPS_PER_MINUTE) {
+    logLookup("refused");
+    return false;
+  }
+  lookups.push(now);
+  return true;
+}
+
 const inputs = new Map<unknown, z.ZodType>(
   Object.entries(READ_INPUTS).map(([name, shape]) => [name, z.object(shape)]),
 );
@@ -99,6 +138,26 @@ registerReadTools(server, context, {
   },
 });
 
+// The page where the user checks what is waiting for approval gets it through
+// hilo, encrypted. This isn't a tool, and hilo offers agents only tools.
+const outbox = new Outbox(config.outboxPath);
+server.server.setRequestHandler(
+  z.object({
+    method: z.literal("approval/get"),
+    params: z.object({ id: z.string().regex(/^[\w-]{43}$/) }),
+  }),
+  ({ params }) => {
+    try {
+      const sealed = outbox.sealed(params.id);
+      logLookup(sealed ? "found" : "not found");
+      return { sealed: sealed && Buffer.from(sealed).toString("base64") };
+    } catch (error) {
+      logLookup(`failed (${(error as Error).name})`);
+      return TRY_AGAIN;
+    }
+  },
+);
+
 server.server.onclose = () => fail("closed, because of unreadable input.");
 // hilo has stopped.
 process.stdin.once("end", () => process.exit());
@@ -116,6 +175,10 @@ transport.onmessage = (message: JSONRPCMessage) => {
   if (!("method" in message)) return;
   // Otherwise a call could be cancelled before it is logged.
   if (message.method === "notifications/cancelled") return;
+  if (message.method === "approval/get" && "id" in message && !countLookup()) {
+    void transport.send({ jsonrpc: "2.0", id: message.id, result: TRY_AGAIN });
+    return;
+  }
   if (message.method !== "tools/call" || !("id" in message)) {
     receive?.(message);
     return;
