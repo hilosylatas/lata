@@ -9,3 +9,6 @@ node_modules/
 *.abcddb*
 *.outbox
 *.outbox-journal
+# A paired phone's keys, for a test database, and the files used to write them
+*.phone
+*.phone.*

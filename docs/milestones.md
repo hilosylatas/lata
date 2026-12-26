@@ -121,6 +121,20 @@ The user gets a text with a link and a code, and replies to approve. hilo isn't 
 
 **Done when:** the user approves a batch from a phone, away from the Mac.
 
+### 4c-2. Approval in a Home Screen app
+
+Replaces the texts in 4c with notifications and a passkey ([#20](https://github.com/hilosylatas/lata/issues/20), [design](design.md#in-the-app)).
+
+- [x] First test on an iPhone: notifications arrive, and passkeys work in a Home Screen app. The longer test of how dependable they are was skipped, to try them in real use instead
+- [x] Pair a phone with a QR code, and replace or remove it
+- [x] Notify the paired phone, and check the signature that comes back
+- [x] hilo passes on the answer
+- [x] The page can be installed, and approves or cancels
+- [ ] Live test with all three, including with the app closed, a Focus on, and a paired watch
+- [ ] Decide whether to remove approval by text, once notifications have proved dependable
+
+**Done when:** the user approves a batch in the app, away from the Mac.
+
 ### 4d. Cloud agents
 
 - [ ] Offer the send tools to remote agents, with the same rules
@@ -130,7 +144,7 @@ The user gets a text with a link and a code, and replies to approve. hilo isn't 
 
 ### 4e. Allow a sender from a phone
 
-An agent can already ask to allow a sender, but the user can only confirm it on the Mac. This uses the same code and reply as [approving a send](design.md#approval-from-a-phone), without the page: the sender fits in the text. It doesn't depend on 4d.
+An agent can already ask to allow a sender, but the user can only confirm it on the Mac. This was planned with the same code and reply as [approving by text](design.md#by-text), without the page: the sender fits in the text. Since a paired phone replaces those texts, plan it again for the app first. It doesn't depend on 4d.
 
 - [ ] When the user doesn't confirm on the Mac, text them who the sender is, what allowing them means, and a code
 - [ ] Change the list only when the user replies with the code; `c` cancels

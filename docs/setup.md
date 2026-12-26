@@ -26,7 +26,7 @@ You grant access in System Settings > Privacy & Security > Full Disk Access. Des
 
 ## Sending
 
-To let agents send, turn on [`LATA_SEND`](configuration.md#send-texts). macOS then asks once whether the app that launches lata may control Messages. If you said no, change it in System Settings > Privacy & Security > Automation.
+To let agents send, turn on [`LATA_SEND`](configuration.md#send-texts). macOS then asks once whether the app that launches lata may control Messages. If you said no, change it in System Settings > Privacy & Security > Automation. You can also [approve from your phone](configuration.md#approve-from-your-phone).
 
 ## Install
 

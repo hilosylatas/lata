@@ -13,6 +13,7 @@ import { loadConfig } from "../src/config.ts";
 import { createContext } from "../src/context.ts";
 import { encodeChatId } from "../src/cursor.ts";
 import { BusyError, ChatDb } from "../src/db/connection.ts";
+import { PhoneStore } from "../src/phone/store.ts";
 import { Recipients } from "../src/recipients.ts";
 import { seal } from "../src/send/approval.ts";
 import type {
@@ -73,7 +74,14 @@ function setUp(t: TestContext, env: Record<string, string> = {}) {
   let clock = 0;
   const now = () => Date.now() + clock;
   const outbox = new Outbox(config.outboxPath, now);
-  const service = new SendService({ outbox, policy, context, config });
+  const service = new SendService({
+    outbox,
+    policy,
+    context,
+    config,
+    phones: new PhoneStore(config.phonePath),
+    push: async () => assert.fail("No phone is paired"),
+  });
 
   /** What the fake Messages was asked to send. */
   const requests: SendRequest[] = [];

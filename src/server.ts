@@ -15,8 +15,8 @@ import { registerSendTools } from "./tools/send-tools.ts";
 
 /** Long enough for the user to notice the question and answer it. */
 const CONFIRM_TIMEOUT_MS = 5 * 60 * 1000;
-/** Shorter if lata can text the user next, because they may have walked away. */
-const CONFIRM_BEFORE_TEXT_MS = 60 * 1000;
+/** Shorter if lata can ask on the user's phone next. They may have left. */
+const CONFIRM_BEFORE_PHONE_MS = 60 * 1000;
 /** More than this is too much to check in a client's prompt. */
 const MAX_TEXTS_IN_PROMPT = 5;
 
@@ -195,13 +195,16 @@ server.registerTool(
   ({ sender }) => respond(() => ({ removed: senders.remove(sender) })),
 );
 
-async function confirmSend(preview: Preview): Promise<boolean | null> {
+async function confirmSend(
+  preview: Preview,
+  canAskOnPhone: boolean,
+): Promise<boolean | null> {
   const { length } = preview.texts;
   if (!canAsk() || length > MAX_TEXTS_IN_PROMPT) return null;
   const what = length === 1 ? "this text" : `these ${length} texts`;
   return askUser(
     `Send ${what} from your account?\n\n${formatPreview(preview)}`,
-    config.approval ? CONFIRM_BEFORE_TEXT_MS : CONFIRM_TIMEOUT_MS,
+    canAskOnPhone ? CONFIRM_BEFORE_PHONE_MS : CONFIRM_TIMEOUT_MS,
   );
 }
 
@@ -209,7 +212,7 @@ if (config.sendEnabled) {
   const { outbox, service } = createSends(config, context);
   registerSendTools(server, service, {
     respond: (_, run) => respond(run),
-    ask: confirmSend,
+    ask: (preview) => confirmSend(preview, service.canAskOnPhone()),
   });
   if (config.isOwnChatDb) {
     new SendWorker({
