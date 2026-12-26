@@ -33,7 +33,7 @@ You need lata installed (`npm ci`) and a sync service that has a folder on the M
    open -e ~/Library/LaunchAgents/com.hilosylatas.lata-export.plist
    ```
 
-   Keep your copy out of the repo, because it holds real phone numbers. The other variables in the [README](../README.md#setup) work here too.
+   Keep your copy out of the repo, because it holds real phone numbers. The other variables in [Configuration](configuration.md) work here too.
 
 4. In System Settings > Privacy & Security > Full Disk Access, add `/opt/homebrew/opt/node@26/bin/node` (press Cmd-Shift-G in the file picker to type the path). **This covers anything that Node runs from launchd, not only lata.** If macOS lets you choose folders (27.3 does), these are enough:
 

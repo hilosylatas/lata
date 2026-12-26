@@ -32,7 +32,7 @@ You need a Claude subscription, Claude Code signed in on the Mac, and lata insta
    }
    ```
 
-   To limit which chats the agent can see, add an `env` object with `LATA_ALLOW_CHATS` or `LATA_DENY_CHATS` (see the [README](../README.md#setup)).
+   To limit which chats the agent can see, add an `env` object with `LATA_ALLOW_CHATS` or `LATA_DENY_CHATS` (see [Configuration](configuration.md#choose-chats)).
 
 3. In System Settings > Privacy & Security > Full Disk Access, enable the terminal app you will use, then quit and reopen it. If macOS lets you choose folders (27.3 does), these two are enough: `~/Library/Messages` and `~/Library/Application Support/AddressBook`.
 

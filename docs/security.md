@@ -1,0 +1,36 @@
+# Privacy and security
+
+This covers lata. For the relay, sign-in and the sandbox, see [hilo's Security doc](https://github.com/hilosylatas/hilo/blob/main/docs/security.md). For the reasoning, see [the design](design.md#security).
+
+## Messages as instructions
+
+> [!WARNING]
+> Every incoming text is untrusted input to an AI agent. Think about who can text you before you connect an agent that can act on what it reads.
+
+Withholding unknown senders narrows who can try to give your agent instructions, but doesn't prevent it: numbers can be spoofed, and people forward things. Tell your agent to treat texts as data, and limit what else it can do.
+
+## Your messages
+
+- lata only ever reads the Messages database; it never changes it.
+- Message content is never logged by default.
+
+## Unknown senders and sign-in codes
+
+Messages from people who aren't in your contacts are withheld by default, which covers most sign-in codes. Agents see that they wrote, but not what.
+
+If you allow or save the sender, their codes reach the agent: a saved filter hides them only from `list_messages_since`. To hide a chat entirely, use [`LATA_DENY_CHATS`](configuration.md#choose-chats).
+
+## Remote access
+
+lata enforces these limits itself, so breaking into hilo's front end doesn't lift them. Remote agents get less than local ones:
+
+- Only `list_messages_since` and `get_conversation`. Filters and allowed senders can be changed only on the Mac.
+- Only the chats in `LATA_ALLOW_CHATS`, which must be set.
+- Unknown senders are withheld even with `LATA_UNKNOWN_SENDERS=show`.
+- [Limits on history and calls](configuration.md#environment-variables). Restarting resets the count of calls.
+
+Each call is logged with its time, tool and message counts, without content, names or numbers. Invalid calls are logged too, and count toward the limit. Once the limit is reached, only the first refusal is logged.
+
+## Other programs on your Mac
+
+lata doesn't listen on a socket, so other programs can't connect to it. But Full Disk Access belongs to the app that launches lata, or to Node when hilo starts it, not to lata alone. Other programs running as you may be able to use that access to read your messages. See [hilo's Security doc](https://github.com/hilosylatas/hilo/blob/main/docs/security.md#other-programs-on-your-mac).

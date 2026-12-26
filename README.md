@@ -38,76 +38,19 @@ Both are open source, and you can self-host the whole stack. Details are in [doc
 
 Sending comes later, and only with delivery verification. Messages' scripting interface reports success whether or not a message was delivered, so lata will check the Messages database before reporting a send as sent.
 
-## Requirements
+## Get started
 
-- A Mac that stays on, logged in, and signed in to Messages
-- Node 26 (Homebrew `node@26`)
-- Full Disk Access for the app that launches lata (your terminal or MCP client), to read Messages and Contacts
+1. [Setup](docs/setup.md): install lata and connect an MCP client on your Mac.
+2. [Configuration](docs/configuration.md): choose what agents can read, and change settings.
+3. [Privacy and security](docs/security.md): what lata does and doesn't protect against.
 
-## Setup
-
-1. Run `npm ci`. There is no build step.
-2. In System Settings > Privacy & Security > Full Disk Access, enable the app that will launch lata, then restart it. This lets everything that app runs read your protected files, not only lata.
-3. Add lata to your MCP client as a stdio server. For Claude Code:
-
-   ```sh
-   claude mcp add lata -- /opt/homebrew/opt/node@26/bin/node --disable-sigusr1 "$PWD/src/server.ts"
-   ```
-
-   `--disable-sigusr1` keeps other programs on the Mac from opening a debugger in lata and reading messages through it.
-
-Optional environment variables:
-
-| Variable | Purpose |
-| --- | --- |
-| `LATA_ALLOW_CHATS` | Comma-separated chats to include, or `all`. If unset, all are included, except that the scheduled export then exports nothing and remote access doesn't start. |
-| `LATA_DENY_CHATS` | Comma-separated chats to hide. Wins over the allow list. |
-| `LATA_DEFAULT_COUNTRY_CODE` | Calling code for numbers saved without one. Default `1`. |
-| `LATA_UNKNOWN_SENDERS` | `withhold` (default) or `show`. |
-| `LATA_ALLOWED_SENDERS_FILE` | Where allowed senders are kept. Default `~/Library/Application Support/lata/allowed-senders.json`. |
-| `LATA_FILTERS_FILE` | Where saved filters are kept. Default `~/Library/Application Support/lata/filters.json`. |
-| `LATA_CHAT_DB`, `LATA_ADDRESS_BOOK_DIR` | Use other database locations. |
-
-Only the [scheduled export](docs/scheduled-export.md) uses these:
-
-| Variable | Purpose |
-| --- | --- |
-| `LATA_EXPORT_DIR` | Full path of the folder to write to. Required, and must exist. |
-| `LATA_EXPORT_RETENTION_HOURS` | How long exported files are kept. Default `24`. |
-| `LATA_EXPORT_STATE_FILE` | Where the export keeps its cursor. Default `~/Library/Application Support/lata/export-state.json`. |
-
-Only [remote access through hilo](#remote-access) uses these:
-
-| Variable | Purpose |
-| --- | --- |
-| `LATA_REMOTE_HISTORY_DAYS` | How many days back agents can read, as a whole number up to `36500`. Default `7`. |
-| `LATA_REMOTE_CALLS_PER_HOUR` | How many tool calls agents can make in an hour. Default `120`. |
-
-Entries in the chat lists can be a phone number or email, which match only the direct chat with that person, or a `chat_id` from lata's output, which also works for groups. These lists choose chats; within them, unknown senders are still withheld.
-
-To allow a sender who isn't in your contacts, ask your agent, or run this on the Mac:
-
-```sh
-npm run senders -- allow "+1 555 010 0001"   # also: list, remove
-```
+> [!WARNING]
+> - Every incoming text is untrusted input to an AI agent. Think about who can text you before you connect an agent that can act on what it reads.
+> - lata needs Full Disk Access, which covers everything run by the app that launches it, not only lata.
 
 ## Remote access
 
-[hilo](https://github.com/hilosylatas/hilo#readme) starts lata itself (`src/remote.ts`), so follow its setup. Remote agents get less than local ones:
-
-- Only `list_messages_since` and `get_conversation`. Filters and allowed senders can be changed only on the Mac.
-- Only the chats in `LATA_ALLOW_CHATS`, which must be set.
-- Unknown senders are withheld even with `LATA_UNKNOWN_SENDERS=show`.
-- Limits on history and calls, as above. Restarting resets the count of calls.
-
-Each call is logged with its time, tool and message counts, without content, names or numbers. Invalid calls are logged too, and count toward the limit. Once the limit is reached, only the first refusal is logged.
-
-## Privacy and security
-
-- lata opens the Messages database **read-only** and never writes to it.
-- Message content is never logged by default.
-- Messages from unknown senders are withheld by default, which covers most sign-in codes. If you allow or save the sender, their codes reach the agent: a saved filter hides them only from `list_messages_since`. To hide a chat entirely, use `LATA_DENY_CHATS`.
-- Every incoming text is untrusted input to an AI agent. Think about who can text you before you connect an agent that can act on what it reads.
+[hilo](https://github.com/hilosylatas/hilo#readme) makes lata reachable by cloud agents. It starts lata itself, so follow [its setup](https://github.com/hilosylatas/hilo/blob/main/docs/setup.md), then [connect your agents](https://github.com/hilosylatas/hilo/blob/main/docs/connect-agents.md). Remote agents [get less than local ones](docs/security.md#remote-access).
 
 ## Contributing
 
