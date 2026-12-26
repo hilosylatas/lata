@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { LataError } from "./errors.ts";
 import { parseRecipient } from "./recipients.ts";
 
 /** How the user approves sends from a phone. */
@@ -57,8 +58,12 @@ export interface Config {
   sendPauseAfter: number;
   /** Null when the user can approve only on the Mac. */
   approval: ApprovalConfig | null;
+  /** The page that shows what is waiting, and that a phone installs. */
+  approvalPage: string;
   /** Where texts wait to be sent. */
   outboxPath: string;
+  /** Where the phone that approves sends is saved. */
+  phonePath: string;
   /** Where people whom agents can text without approval are saved. */
   allowedRecipientsPath: string;
 }
@@ -110,23 +115,38 @@ function list(value: string | undefined): string[] {
     .filter((entry) => entry !== "");
 }
 
+export function parseHost(host: string): string {
+  if (!/^(?=.{1,253}$)[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(host)) {
+    throw new LataError("The hostname must be like mac.example.com");
+  }
+  return host.toLowerCase();
+}
+
+function approvalPage(env: NodeJS.ProcessEnv): string {
+  const page = env.LATA_APPROVAL_PAGE || APPROVAL_PAGE;
+  const url = URL.parse(page);
+  const isSafe = url?.protocol === "https:" || url?.hostname === "localhost";
+  if (!url || !isSafe || url.hash || /\s/.test(page)) {
+    throw new Error("LATA_APPROVAL_PAGE must be an https address without a #");
+  }
+  return url.href;
+}
+
 function approvalConfig(
   env: NodeJS.ProcessEnv,
   countryCode: string,
+  page: string,
 ): ApprovalConfig | null {
   const { LATA_NOTIFY: notify, LATA_HILO_HOST: host } = env;
   if (!notify && !host) return null;
   if (!notify || !host) {
     throw new Error("Set LATA_NOTIFY and LATA_HILO_HOST together");
   }
-  if (!/^(?=.{1,253}$)[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(host)) {
+  let hostname: string;
+  try {
+    hostname = parseHost(host);
+  } catch {
     throw new Error("LATA_HILO_HOST must be a hostname, without https://");
-  }
-  const page = env.LATA_APPROVAL_PAGE || APPROVAL_PAGE;
-  const url = URL.parse(page);
-  const isSafe = url?.protocol === "https:" || url?.hostname === "localhost";
-  if (!url || !isSafe || url.hash || /\s/.test(page)) {
-    throw new Error("LATA_APPROVAL_PAGE must be an https address without a #");
   }
   let handle: string;
   try {
@@ -134,7 +154,7 @@ function approvalConfig(
   } catch {
     throw new Error("LATA_NOTIFY must be your own phone number or email");
   }
-  return { notify: handle, host: host.toLowerCase(), page: url.href };
+  return { notify: handle, host: hostname, page };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -174,6 +194,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       "LATA_OUTBOX_FILE must be a separate file when LATA_CHAT_DB is set",
     );
   }
+  const ownPhone = join(settings, "phone.json");
+  const phonePath =
+    env.LATA_PHONE_FILE || (isOwnChatDb ? ownPhone : `${chatDbPath}.phone`);
+  if (!isOwnChatDb && resolve(phonePath) === ownPhone) {
+    throw new Error(
+      "LATA_PHONE_FILE must be a separate file when LATA_CHAT_DB is set",
+    );
+  }
+  const page = approvalPage(env);
   return {
     chatDbPath,
     isOwnChatDb,
@@ -200,8 +229,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     sendPerHour: whole(env, "LATA_SEND_PER_HOUR", 10, 1000),
     sendBatchSize: whole(env, "LATA_SEND_BATCH_SIZE", 100, 1000),
     sendPauseAfter: whole(env, "LATA_SEND_PAUSE_AFTER", 3, 1000),
-    approval: approvalConfig(env, defaultCountryCode),
+    approval: approvalConfig(env, defaultCountryCode, page),
+    approvalPage: page,
     outboxPath,
+    phonePath,
     allowedRecipientsPath:
       env.LATA_ALLOWED_RECIPIENTS_FILE ||
       join(settings, "allowed-recipients.json"),

@@ -11,6 +11,8 @@ import { z } from "zod";
 import { loadConfig } from "./config.ts";
 import { createContext } from "./context.ts";
 import { LataError } from "./errors.ts";
+import { takeAnswer } from "./phone/answer.ts";
+import { PhoneStore } from "./phone/store.ts";
 import { Outbox } from "./send/outbox.ts";
 import {
   READ_INPUTS,
@@ -22,6 +24,10 @@ const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 /** The user needs one each time they open the page. */
 const LOOKUPS_PER_MINUTE = 20;
+/** The user needs one for each batch, and one to pair a phone. */
+const ANSWERS_PER_MINUTE = 10;
+/** An answer is a few keys and signatures. */
+const MAX_ANSWER_LENGTH = 16 * 1024;
 /** Far more than any real request needs. */
 const MAX_INPUT_BYTES = 256 * 1024;
 
@@ -71,40 +77,63 @@ function countCall(): string | null {
   return null;
 }
 
-/** Tells the page to try again soon, not that the batch is gone. */
-const TRY_AGAIN = { sealed: null, try_again: true };
-
-/** When each lookup of an approval in the last minute was made. */
-let lookups: number[] = [];
-/** How lookups went since the last line in the log about them. */
-let outcomes = new Map<string, number>();
-let loggedAt = -Infinity;
-
-/** Strangers can cause lookups, so they get at most one line a minute. */
-function logLookup(outcome: string): void {
-  outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
-  const now = performance.now();
-  if (now - loggedAt < MINUTE_MS) return;
-  const counts = [...outcomes].map(([name, count]) => `${count} ${name}`);
-  log(`approval/get: ${counts.join(", ")}`);
-  outcomes = new Map();
-  loggedAt = now;
-}
-
 /**
- * Counts a lookup, or refuses it. They have a limit of their own, or strangers
- * could use up the agents' calls.
+ * A request that strangers can cause. Each kind has a limit of its own, or they
+ * could use up the agents' calls, or keep the user's answer from arriving.
  */
-function countLookup(): boolean {
-  const now = performance.now();
-  lookups = lookups.filter((time) => now - time < MINUTE_MS);
-  if (lookups.length >= LOOKUPS_PER_MINUTE) {
-    logLookup("refused");
-    return false;
+class PublicMethod {
+  readonly name: string;
+  /** Tells the page to try again soon, not that the batch is gone. */
+  readonly tryAgain: Record<string, unknown>;
+  readonly #perMinute: number;
+  /** When each one in the last minute arrived. */
+  #recent: number[] = [];
+  /** How they went since the last line in the log about them. */
+  readonly #outcomes = new Map<string, number>();
+  #loggedAt = -Infinity;
+
+  constructor(
+    name: string,
+    perMinute: number,
+    tryAgain: Record<string, unknown>,
+  ) {
+    this.name = name;
+    this.#perMinute = perMinute;
+    this.tryAgain = tryAgain;
   }
-  lookups.push(now);
-  return true;
+
+  /** Writes at most one line a minute. */
+  log(outcome: string): void {
+    const outcomes = this.#outcomes;
+    outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
+    const now = performance.now();
+    if (now - this.#loggedAt < MINUTE_MS) return;
+    const counts = [...outcomes].map(([name, count]) => `${count} ${name}`);
+    log(`${this.name}: ${counts.join(", ")}`);
+    outcomes.clear();
+    this.#loggedAt = now;
+  }
+
+  /** Counts one, or refuses it. */
+  count(): boolean {
+    const now = performance.now();
+    this.#recent = this.#recent.filter((time) => now - time < MINUTE_MS);
+    if (this.#recent.length >= this.#perMinute) {
+      this.log("refused");
+      return false;
+    }
+    this.#recent.push(now);
+    return true;
+  }
 }
+
+const lookups = new PublicMethod("approval/get", LOOKUPS_PER_MINUTE, {
+  sealed: null,
+  try_again: true,
+});
+const answers = new PublicMethod("approval/answer", ANSWERS_PER_MINUTE, {
+  result: "try_again",
+});
 
 const inputs = new Map<unknown, z.ZodType>(
   Object.entries(READ_INPUTS).map(([name, shape]) => [name, z.object(shape)]),
@@ -141,19 +170,44 @@ registerReadTools(server, context, {
 // The page where the user checks what is waiting for approval gets it through
 // hilo, encrypted. This isn't a tool, and hilo offers agents only tools.
 const outbox = new Outbox(config.outboxPath);
+const phones = new PhoneStore(config.phonePath);
+const pairedPhone = () => phones.paired()?.credential.id ?? null;
+const approvalId = z.string().regex(/^[\w-]{43}$/);
 server.server.setRequestHandler(
   z.object({
     method: z.literal("approval/get"),
-    params: z.object({ id: z.string().regex(/^[\w-]{43}$/) }),
+    params: z.object({ id: approvalId }),
   }),
   ({ params }) => {
     try {
-      const sealed = outbox.sealed(params.id);
-      logLookup(sealed ? "found" : "not found");
+      const sealed = outbox.sealed(params.id, pairedPhone);
+      lookups.log(sealed ? "found" : "not found");
       return { sealed: sealed && Buffer.from(sealed).toString("base64") };
     } catch (error) {
-      logLookup(`failed (${(error as Error).name})`);
-      return TRY_AGAIN;
+      lookups.log(`failed (${(error as Error).name})`);
+      return lookups.tryAgain;
+    }
+  },
+);
+
+// What the user chose in the app on their phone. This process can approve a
+// send, but only with the signature of the user's passkey.
+server.server.setRequestHandler(
+  z.object({
+    method: z.literal("approval/answer"),
+    params: z.object({
+      id: approvalId,
+      answer: z.string().max(MAX_ANSWER_LENGTH),
+    }),
+  }),
+  ({ params }) => {
+    try {
+      const answer = takeAnswer({ outbox, phones }, params.id, params.answer);
+      answers.log(answer.result);
+      return { ...answer };
+    } catch (error) {
+      answers.log(`failed (${(error as Error).name})`);
+      return answers.tryAgain;
     }
   },
 );
@@ -175,8 +229,11 @@ transport.onmessage = (message: JSONRPCMessage) => {
   if (!("method" in message)) return;
   // Otherwise a call could be cancelled before it is logged.
   if (message.method === "notifications/cancelled") return;
-  if (message.method === "approval/get" && "id" in message && !countLookup()) {
-    void transport.send({ jsonrpc: "2.0", id: message.id, result: TRY_AGAIN });
+  for (const method of [lookups, answers]) {
+    if (message.method !== method.name || !("id" in message)) continue;
+    if (method.count()) continue;
+    const { id } = message;
+    void transport.send({ jsonrpc: "2.0", id, result: method.tryAgain });
     return;
   }
   if (message.method !== "tools/call" || !("id" in message)) {

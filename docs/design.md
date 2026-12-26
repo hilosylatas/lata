@@ -136,19 +136,52 @@ A text could try to talk an agent into sending something, so the agent doesn't d
 
 ### Approval from a phone
 
-The user can also approve by replying to a text from lata. hilo carries what is waiting to the phone, but lata doesn't trust hilo's front end. If hilo served the approval page itself, someone who broke into it could show one batch and have another approved, whatever the user signed with, because a passkey prompt can't show what is being signed.
+The user can also approve on a phone, in one of two ways: in an app that they pair with lata, or by replying to a text from lata. A paired phone replaces the texts. In both, hilo carries what is waiting, encrypted, and a separate page shows it.
 
-1. lata encrypts the recipients and texts with a new key, and texts the user a count, a 6-digit code and a link. The link points to a static page that hilo doesn't serve. The part after the `#`, which browsers don't send to the page's host, holds the format version, hilo's hostname, the batch's ID and the key.
+- **hilo doesn't serve that page,** because lata doesn't trust hilo's front end. Otherwise someone who broke into it could show one batch and have another approved, whatever the user signed with, because a passkey prompt can't show what is being signed.
+- **A batch's ID is the hash of the encrypted batch,** so the front end can't swap it, even if it learns the key. The key keeps the front end from reading what is waiting.
+- **Recipients are sent in parts,** so that the page can show each name and number apart. In one line, names in Hebrew or Arabic can put a number next to the wrong person.
+- **A batch that doesn't fit on the screen can't be approved there,** also if it stops fitting while the user is asked for their passkey.
+- At most 5 requests an hour reach the user, counting texts and notifications together, so that an agent can't flood the user. The rest can be approved on the Mac.
+
+#### In the app
+
+The app is the approval page ([etiqueta](https://github.com/hilosylatas/etiqueta)), added to the Home Screen of an iPhone. Texts to yourself turned out to be noisy and easy to miss, and Messages can split them across conversations.
+
+1. lata encrypts the recipients and texts with a new key, and sends a notification straight to the phone's push service. The notification holds hilo's hostname, the batch's ID and the key, and is itself encrypted to the phone.
+2. The app gets the encrypted batch from hilo by its ID, checks it, decrypts it and shows it.
+3. The user approves with a passkey (Face ID), or cancels. hilo carries the answer to lata, which checks it.
+
+- **The signature covers the batch's ID,** so it approves exactly what the app showed. lata also checks that it was made on the approval page's own site, not inside another site's page, and that the phone checked who the user is. Because the passkey belongs to that site, hilo can't ask for it.
+- **Cancelling takes no passkey,** only a proof made with the batch's key. hilo doesn't have the key, so it can't cancel and make it look like the user's choice.
+- **lata signs its results.** "Approved", "Cancelled" and "Paired" come with a proof made from the batch's key, or from the secret in the QR code. Without it, the app says only that the answer may have gone through. Otherwise hilo's front end could say "Cancelled" for a batch that is still waiting. It can still say falsely that an answer failed or that nothing is waiting, which looks the same as losing the answer.
+- **A lost reply isn't a failure.** If hilo sent lata an answer but got no reply, the app says that it may have gone through, so that the user doesn't have the texts sent twice. Trying again is safe.
+- **Only the paired phone can answer.** Once a phone is removed or replaced, it can't get, approve or cancel what was sent to it.
+- **An answer counts once,** and only while that batch is waiting. One about a batch that was replaced does nothing.
+- **Pairing uses a secret in a QR code** on the Mac, valid for 15 minutes and for one phone. That phone can ask again if it didn't hear that it worked, or learn it from the next notification. The phone sends its push address and its passkey's public key, encrypted with that secret, so hilo can't read them or pair a phone of its own. A Home Screen app doesn't share storage with the browser, so the user copies the link from the browser into the app.
+- **There is one phone at a time.** A new one takes over only once it is paired. Pairing the same phone again keeps its push address, so that it goes on getting notifications if the user stops halfway.
+- **There is no fallback to texts.** The push service accepting a notification doesn't prove that the phone showed it, so a fallback would miss the failures that matter most. If a notification certainly fails, lata tells the agent, which can have it try again, and the user can approve on the Mac. If that's unclear, lata doesn't repeat it.
+- The app keeps the latest batch's link, so it shows what is waiting however it is opened. iOS doesn't always open the address that a notification gives. Each notification says when it was sent, so an older one that arrives late can't take the place of a newer one.
+- A newer batch doesn't replace the page while the user's answer is on its way. They see the result first.
+- Apple's push service is the only thing that lata connects to.
+- **What a stranger can do:** send so many answers that lata refuses more for a minute. Answers have a limit of their own, so looking up batches doesn't use it up. The user can always approve on the Mac.
+- **Remaining risk:** more trust in the page's host than with texts. The same page shows the batch and asks for the signature. Whoever controls it couldn't approve without the user, but could mislead them about what they approve. They would also need to get a bad batch into the outbox.
+
+Test on an iPhone: notifications arrived within half a second, and a Home Screen app could create and use a passkey, and paste what was copied in Safari.
+
+#### By text
+
+The user approves by replying to a text from lata.
+
+1. lata encrypts the recipients and texts with a new key, and texts the user a count, a 6-digit code and a link. The link opens the page. The part after the `#`, which browsers don't send to the page's host, holds the format version, hilo's hostname, the batch's ID and the key.
 2. The page gets the encrypted batch from hilo by its ID, checks it, decrypts it and shows it.
 3. The user replies with the code to approve that batch, or `c` to cancel it. lata reads the reply from chat.db.
 
-- **The ID is the hash of the encrypted batch,** so the front end can't swap it, even if it learns the key. The key keeps the front end from reading what is waiting.
-- **Recipients are sent in parts,** so that the page can show each name and number apart. In one line, names in Hebrew or Arabic can put a number next to the wrong person.
 - **The code says which batch the user read.** Another could take its place just before the reply, so `c` counts only if the user wrote it after the text about the current one was sent. The code isn't a secret that protects anything: what matters is who the reply is from.
 - **A reply counts only if** the user sent it by iMessage, in a chat with themselves, after the text that asked. That can be the chat for any of their addresses, not only the one lata texted. chat.db usually has two copies, one marked as sent by the user and one received, but sometimes only the second. So a received copy counts too, if it came from an address of the user's that has had messages in the last 30 days, because an older one may belong to someone else by now. That relies on Apple to check who sends an iMessage. The two copies count once, even if lata asks about something else in between. A received copy of what lata sent for an agent never counts. An SMS never counts, because its sender is easy to fake. Anyone who can send such a reply could already text as the user.
 - **Agents can't text any of the user's own addresses** while this is on. chat.db lists them in `destination_caller_id`. Even while it's off, agents can't send them just `c` or six digits, because another client that shares the outbox may be waiting for an answer.
-- **Agents never see the link, or the user's replies.** The reading tools leave out any message that has a link, in whatever chat, and any that is only `c` or six digits in the user's chats with themselves. A reply could hold a code that is still waiting, if lata hasn't seen it yet.
-- The text goes through the outbox, by iMessage only. If it certainly didn't go out, lata tells the agent why, and texts the user again only if the agent repeats the call. If that's unclear, it is never repeated. lata answers each reply once, so that a mistyped code doesn't look like silence. At most 5 requests an hour reach the user, so that an agent can't flood the user. The rest can be approved on the Mac.
+- **Agents never see the link, or the user's replies.** The reading tools leave out any message that has a link, for approving or for pairing a phone, in whatever chat, and any that is only `c` or six digits in the user's chats with themselves. A reply could hold a code that is still waiting, if lata hasn't seen it yet.
+- The text goes through the outbox, by iMessage only. If it certainly didn't go out, lata tells the agent why, and texts the user again only if the agent repeats the call. If that's unclear, it is never repeated. lata answers each reply once, so that a mistyped code doesn't look like silence.
 - **Remaining risk:** whoever controls the page's host could show a false list or leak a batch that is opened. They would also need to get a bad batch into the outbox.
 
 Live test on macOS 27.3, with a text sent from the Mac to the user's own number:
@@ -177,13 +210,13 @@ Texts wait in a small SQLite file that only the user can read, because several l
 
 ## Security
 
-- Every incoming text is attacker-controlled input to an agent. Withholding unknown senders limits who can reach it, and read-only first limits the damage; sends will need explicit gates (allowlists, confirmation, rate limits).
+- Every incoming text is attacker-controlled input to an agent. Withholding unknown senders limits who can reach it, and [approval](#approval) limits who an agent can text.
 - The relay has no key to read message content, because TLS ends on the Mac. The precise promise is "hilo doesn't have the keys to read your messages", not "hilo could never read them": whoever controls the hostname's DNS could obtain another certificate and intercept traffic. That is an active attack, visible in public certificate logs, and using your own domain keeps that control with you.
 - The relay can't check access tokens, because they are encrypted too, so strangers' connections reach the front end. That is why it is a separate, sandboxed process.
 - **lata has no socket.** Any program running as the same user could connect to one and borrow lata's folder access, and file permissions wouldn't help. The pipe between lata and the front end has no name or address that another program could open. Such a program could also open a debugger in lata by sending it a signal, unless Node runs with `--disable-sigusr1`. hilo's launcher sets that, and so do the commands in lata's docs. lata can't enforce it when something else starts it.
 - **Other programs on the Mac are still a risk.** Folder access is granted to Node, so a program running as the user can have launchd run its own script with that Node. It could also change lata's code or Homebrew's files. Only a signed app that contains lata would fix this ([hilo #14](https://github.com/hilosylatas/hilo/issues/14)).
 - The front end shares the launcher's Node, so its sandbox is what keeps it away from Messages. A second copy of Node wouldn't add much, because we expect macOS to apply the launching job's access to the programs it starts.
-- lata doesn't fully trust the front end, because someone who breaks into it could make calls that look authorized. For remote requests, lata itself must enforce: read tools only, chat lists, unknown senders withheld, a limit on how far back they can read, a rate limit, and an access log without message content. `src/remote.ts` does this. The front end can also ask for an encrypted batch by its ID, for [approval from a phone](#approval-from-a-phone), which it can't read or change. Those lookups have their own limit, only read the outbox, and add at most one line a minute to the log. A flood of them could stop the page from loading for a while, but not reveal or approve anything. Cursors and chat IDs can be forged, so the history limit goes by each message's date, and a chat with nothing recent looks the same as one that doesn't exist.
+- lata doesn't fully trust the front end, because someone who breaks into it could make calls that look authorized. For remote requests, lata itself must enforce: read tools only, chat lists, unknown senders withheld, a limit on how far back they can read, a rate limit, and an access log without message content. `src/remote.ts` does this. The front end can also ask for an encrypted batch by its ID, for [approval from a phone](#approval-from-a-phone), which it can't read or change. Those lookups only read the outbox. It can also pass on the user's answer from a paired phone, which lata acts on only with the passkey's signature or, to cancel, a proof made with the batch's key. Lookups and answers each have their own limit, and add at most one line a minute to the log. A flood of them could stop the page from working for a while, but not reveal or approve anything. Cursors and chat IDs can be forged, so the history limit goes by each message's date, and a chat with nothing recent looks the same as one that doesn't exist.
 - No message content in logs by default.
 
 ## Prior art

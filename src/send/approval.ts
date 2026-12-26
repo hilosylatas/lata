@@ -1,4 +1,9 @@
-import { createCipheriv, createHash, randomBytes } from "node:crypto";
+import {
+  createCipheriv,
+  createHash,
+  createHmac,
+  randomBytes,
+} from "node:crypto";
 import type { Recipient } from "./recipient.ts";
 
 // Lets the user check a send from a phone, without trusting whatever carries
@@ -7,14 +12,29 @@ import type { Recipient } from "./recipient.ts";
 
 /** Changes when an older page could no longer open the link. */
 const FORMAT = 1;
-/** The address of a batch, and its key, as they appear in any lata's link. */
-const LINK = /#\d+\/[^\s/]+\/[\w-]{43}\/[\w-]{43}/;
+/**
+ * The address of a batch, and its key, as they appear in any lata's link. Or
+ * the secret for pairing a phone, which the user may have texted to themselves.
+ */
+const LINK =
+  /#(?:\d+\/[^\s/]+\/[\w-]{43}\/[\w-]{43}|pair\/\d+\/[^\s/]+\/[\w-]{43})/;
 
-/** What the page shows. */
-export interface ApprovalContent {
-  code: string;
+interface Content {
   expires_at: string;
   texts: { to: Recipient; text: string | null }[];
+}
+
+/** What the page shows. Format 1, for a link that lata texts to the user. */
+export interface ApprovalContent extends Content {
+  code: string;
+}
+
+/**
+ * Format 2, for a notification to a paired phone. The user approves in the app,
+ * so there is no code, but the app needs to know which passkey to ask for.
+ */
+export interface PushContent extends Content {
+  credential: string;
 }
 
 export interface Sealed {
@@ -26,7 +46,7 @@ export interface Sealed {
   key: string;
 }
 
-export function seal(content: ApprovalContent): Sealed {
+export function seal(content: ApprovalContent | PushContent): Sealed {
   const key = randomBytes(32);
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
@@ -42,6 +62,43 @@ export function seal(content: ApprovalContent): Sealed {
     key: key.toString("base64url"),
   };
 }
+
+/**
+ * Cancels a batch. Only someone with its key can make this, so hilo can't. The
+ * app must do the same.
+ */
+export const cancelProof = ({ key }: Pick<Sealed, "key">) =>
+  createHmac("sha256", Buffer.from(key, "base64url"))
+    .update("cancel")
+    .digest("base64url");
+
+/**
+ * Signs what lata tells the app about a batch. Derived, so that the outbox
+ * doesn't hold the key that opens the batch.
+ */
+export const resultKey = ({ key }: Pick<Sealed, "key">) =>
+  createHmac("sha256", Buffer.from(key, "base64url"))
+    .update("result")
+    .digest("base64url");
+
+/**
+ * What a notification holds, encrypted to the phone. The app builds the link to
+ * the batch from it. Like the text, it has nothing that an agent wrote.
+ */
+export const approvalPush = (
+  host: string,
+  sealed: Sealed,
+  count: number,
+  /** Notifications can arrive out of order. The app keeps the latest. */
+  at: number,
+) => ({
+  v: 2,
+  at,
+  host,
+  id: sealed.id,
+  key: sealed.key,
+  count,
+});
 
 /** What a reply says: "c" to cancel, a code, or null if it isn't an answer. */
 export function readAnswer(text: string | null): string | null {
@@ -78,6 +135,6 @@ export const ANSWERS = {
       : "lata: nothing is waiting for approval, so nothing changed.",
 };
 
-/** Whether a message has an approval link, which agents must not see. */
+/** Whether a message has such a link, which agents must not see. */
 export const hasApprovalLink = (text: string | null) =>
   text !== null && LINK.test(text);

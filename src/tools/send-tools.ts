@@ -66,16 +66,31 @@ const ASKED = {
     "lata may have texted the user to ask for approval, but can't confirm it. ",
 };
 
-function askedByText(status: SendStatus, isTooOften: boolean): string {
-  const { approval_text, approval_text_problem } = status;
+const PUSHED = {
+  pending: "lata is about to notify the user's phone. ",
+  sent: "lata has sent a notification to the user's phone, and they can approve it there, in the approval app. ",
+  unconfirmed:
+    "lata tried to notify the user's phone, but can't tell whether that worked. If they open the approval app, it may be there. ",
+  failed:
+    "lata couldn't notify the user's phone. Call again with the same request_id to have lata try again. ",
+  phone_gone:
+    "The user's phone doesn't get lata's notifications any more. They can pair it again with this command in the lata folder on the Mac: npm run phone -- pair, followed by the hostname of their hilo. After that, call again with the same request_id. ",
+  phone_unreadable:
+    "lata can't read which phone is paired, so it can't ask there. The user can delete phone.json, which is in ~/Library/Application Support/lata unless they moved it, and pair the phone again. ",
+};
+
+function askedOnPhone(status: SendStatus, isTooOften: boolean): string {
+  const { approval_text, approval_text_problem, approval_push } = status;
+  // First, because an earlier attempt may have failed.
+  if (isTooOften) {
+    return "lata has asked the user too often to ask on their phone now. Call again in an hour with the same request_id to have it ask. ";
+  }
+  if (approval_push) return PUSHED[approval_push];
   if (approval_text === "failed") {
     const reason = PAUSED[approval_text_problem ?? ""] ?? "";
     return `lata couldn't text the user to ask for approval. ${reason ? `${reason} After that is fixed, call` : "Call"} again with the same request_id to have lata try again. `;
   }
-  if (approval_text) return ASKED[approval_text];
-  return isTooOften
-    ? "lata has texted the user too often to ask by text now. Call again in an hour with the same request_id to have it ask. "
-    : "";
+  return approval_text ? ASKED[approval_text] : "";
 }
 
 /** Says what the user can do about a send that has stopped. */
@@ -86,7 +101,7 @@ function withHelp(
   const run = (command: string) =>
     `run this in the lata folder on the Mac: npm run outbox -- ${command} ${status.send_id}`;
   if (status.state === "waiting_for_approval") {
-    const asked = askedByText(status, isTooOften);
+    const asked = askedOnPhone(status, isTooOften);
     return {
       ...status,
       help: `Not sent yet. ${asked}To see and approve it on the Mac, the user can ${run("approve")}`,
@@ -116,12 +131,15 @@ export function registerSendTools(
   /**
    * Asks the user, unless they have been asked. A repeated call can get here
    * too, because the first one may have stopped before it asked. Returns false
-   * if lata has texted the user too often.
+   * if lata has asked on the user's phone too often.
    */
   async function getApproval(id: string): Promise<boolean> {
     if (!isWaiting(id) || asking.has(id)) return true;
-    const { approval_text } = service.status(id);
-    if (approval_text && approval_text !== "failed") return true;
+    const { approval_text, approval_push } = service.status(id);
+    const last = approval_push ?? approval_text;
+    const isAsked =
+      last === "pending" || last === "sent" || last === "unconfirmed";
+    if (isAsked) return true;
     if (!asked.has(id)) {
       asking.add(id);
       try {
@@ -136,7 +154,7 @@ export function registerSendTools(
         asking.delete(id);
       }
     }
-    return service.askByText(id);
+    return service.askOnPhone(id);
   }
 
   async function submit(

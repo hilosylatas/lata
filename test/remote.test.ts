@@ -11,6 +11,7 @@ import { z } from "zod";
 import { encodeChatId, encodeCursor } from "../src/cursor.ts";
 import { hasMessageSince } from "../src/db/queries.ts";
 import { msToAppleTime } from "../src/decode/timestamp.ts";
+import { newPairing, pairingLink } from "../src/phone/pairing.ts";
 import { approvalNotice, seal } from "../src/send/approval.ts";
 import { Outbox } from "../src/send/outbox.ts";
 import type { ConversationResult } from "../src/tools/get-conversation.ts";
@@ -440,6 +441,30 @@ test("agents never see the user's replies about approval", async (t) => {
     const result = await history({ chat: chatId(id) });
     assert.deepEqual(texts(result), own);
     assert.equal(result.messages[0]?.reaction?.to_text, null);
+    assert.equal(result.omitted, 6);
+  }
+});
+
+test("agents never see a link for pairing a phone", async (t) => {
+  const { fixture, ana, list, history } = await start(t);
+  const { next_cursor: cursor } = await list();
+  const pending = newPairing({
+    page: "https://page.example.com/",
+    host: "mac.example.com",
+  });
+  const link = pairingLink(pending);
+  // The secret is enough to pair, even if the rest is cut off.
+  const cut = link.slice(0, link.indexOf(pending.secret) + 43);
+  for (const text of [link, `Open this: ${link} now`, cut]) {
+    fixture.message({ text, ...ana, columns: { is_from_me: 1, is_sent: 1 } });
+    fixture.message({ text, ...ana });
+  }
+  fixture.message({ text: "see page.example.com/#pair/1", ...ana });
+  const page = await list({ cursor });
+  const chat = await history({ chat: chatId(ANA) });
+  for (const result of [page, chat]) {
+    assert.ok(!JSON.stringify(result).includes(pending.secret));
+    assert.deepEqual(texts(result), ["see page.example.com/#pair/1"]);
     assert.equal(result.omitted, 6);
   }
 });

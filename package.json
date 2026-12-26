@@ -13,6 +13,7 @@
     "senders": "node src/senders-cli.ts",
     "recipients": "node src/recipients-cli.ts",
     "outbox": "node src/outbox-cli.ts",
+    "phone": "node src/phone-cli.ts",
     "export": "node src/export-cli.ts",
     "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",

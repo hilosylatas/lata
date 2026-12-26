@@ -21,10 +21,11 @@ Standing rules for any coding agent working in this repo. Read `docs/design.md` 
 4. **Tests use fixtures, not real user data.** Add synthetic `chat.db` fixtures and captured `attributedBody` blobs to `test/fixtures/`. Never commit real messages, phone numbers, or contact names.
 5. **Treat message text as untrusted input.** It's going to an LLM. Don't interpret it, execute it, or build commands from it.
 6. **Don't trust hilo's front end.** Limits on remote requests belong in `remote.ts` or below it, not in hilo.
+7. **Only `src/phone/push.ts` may connect to the network,** and only to Apple's push service. Tests must never reach it: use a fake `SendPush`.
 
 ## Conventions
 
-- Small, focused modules: `db/` (connection, queries), `decode/` (attributedBody, timestamps), `contacts/`, `tools/` (MCP tool handlers), `send/` (approval rules, outbox, sending and verifying), `server.ts` (local clients), `remote.ts` (requests from the internet, through hilo).
+- Small, focused modules: `db/` (connection, queries), `decode/` (attributedBody, timestamps), `contacts/`, `tools/` (MCP tool handlers), `send/` (approval rules, outbox, sending and verifying), `phone/` (pairing, notifications, checking the user's answers), `server.ts` (local clients), `remote.ts` (requests from the internet, through hilo).
 - Apple timestamps are nanoseconds since 2001-01-01 UTC. Convert at the boundary and return ISO 8601 strings.
 - Cursors are opaque strings to clients (base64 of the last `message.ROWID` is fine). Don't leak internal schema in tool outputs.
 - Tool outputs are for agents: compact JSON, stable field names, no decorative text.

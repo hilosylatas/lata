@@ -21,12 +21,17 @@ const ANSWER_MS = HOUR_MS;
 /** How long after asking a reply gets an answer, even if nothing is waiting. */
 const REPLY_MS = 2 * DAY_MS;
 
+/** Sending a notification takes far less, so its process has stopped. */
+const STALE_PUSH_MS = 60_000;
+
 /** More could be a way to pester the user. The rest wait on the Mac. */
 const NOTICES_PER_HOUR = 5;
 
 // An item of kind "notice" is a text to the user, about a request that needs
 // approval, and "answer" one about the user's reply. `replacement` lists requests that took the place of one the user may
 // have been texted about. `audience` has who was in a group when it was added.
+// `push` is a notification to the user's phone about a request, and its `phone`
+// the passkey it was for. What it held is deleted once the request isn't waiting.
 const SCHEMA = `
   PRAGMA secure_delete = ON;
   PRAGMA foreign_keys = ON;
@@ -55,6 +60,11 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS audience (
     item_id INTEGER PRIMARY KEY REFERENCES item (id) ON DELETE CASCADE,
     members TEXT NOT NULL) STRICT;
+  CREATE TABLE IF NOT EXISTS push (
+    request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE,
+    sealed_id TEXT NOT NULL UNIQUE, sealed BLOB, cancel_proof TEXT,
+    result_key TEXT, phone TEXT NOT NULL, state TEXT NOT NULL,
+    asked_at INTEGER NOT NULL, stamp INTEGER NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS gap (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL) STRICT;
@@ -67,6 +77,9 @@ export type Paused =
   "by_user" | "repeated_failures" | "not_permitted" | "messages_unreadable";
 export type ItemState =
   Outcome | "queued" | "sending" | "cancelled" | "expired" | "group_changed";
+
+/** What became of a notification. "gone" is a phone that gets no more. */
+export type PushState = "sending" | "sent" | "failed" | "gone" | "unconfirmed";
 
 export interface Item {
   id: number;
@@ -94,6 +107,8 @@ export interface Request {
   expiresAt: number;
   /** The text that asks the user to approve it, if there is one. */
   notice: { state: ItemState; problem: Paused | null } | null;
+  /** The notification that asks the same, if there is one. */
+  push: { state: PushState; phone: string } | null;
   items: Item[];
 }
 
@@ -277,9 +292,10 @@ export class Outbox {
     const wasAsked = db
       .prepare(
         `SELECT 1 FROM approval WHERE request_id = ?
+         UNION SELECT 1 FROM push WHERE request_id = ?
          UNION SELECT 1 FROM replacement WHERE request_id = ?`,
       )
-      .get(id, id);
+      .get(id, id, id);
     this.#cancel(db, id);
     return wasAsked !== undefined;
   }
@@ -296,6 +312,9 @@ export class Outbox {
          JOIN request r ON r.id = a.notice_id
          WHERE a.request_id = ?`,
       )
+      .get(id);
+    const push = db
+      .prepare("SELECT state, phone, asked_at FROM push WHERE request_id = ?")
       .get(id);
     const items = db
       .prepare(
@@ -315,6 +334,9 @@ export class Outbox {
             state: notice.state as ItemState,
             problem: notice.paused as Paused | null,
           }
+        : null,
+      push: push
+        ? { state: this.#pushState(push), phone: push.phone as string }
         : null,
       items: items.map(toItem),
     };
@@ -338,31 +360,146 @@ export class Outbox {
   approve(id: string, answer?: Answer): void {
     this.#change((db) => {
       this.#expire(db);
-      const now = this.#now();
-      const { changes } = db
-        .prepare(
-          // Someone who approves it wants it sent, even if they paused it before.
-          `UPDATE request SET waiting = NULL, paused = NULL, approved = 1,
-             expires_at = ?
-           WHERE id = ? AND waiting IS NOT NULL AND EXISTS (
-             SELECT 1 FROM item WHERE request_id = request.id
-             AND state = 'queued')`,
-        )
-        .run(now + EXPIRES_MS, id);
-      if (changes === 0) {
+      const count = this.#approve(db, id);
+      if (count === null) {
         throw new LataError(
           "Nothing with that send_id is waiting for approval.",
         );
       }
-      this.#closeApprovals(db);
-      if (answer) {
-        const queued = db
-          .prepare(
-            "SELECT count(*) AS n FROM item WHERE request_id = ? AND state = 'queued'",
-          )
-          .get(id);
-        this.#answer(db, answer, Number(queued?.n));
+      if (answer) this.#answer(db, answer, count);
+    });
+  }
+
+  /** Returns how many texts, or null if it wasn't waiting for approval. */
+  #approve(db: DatabaseSync, id: string): number | null {
+    const { changes } = db
+      .prepare(
+        // Someone who approves it wants it sent, even if they paused it before.
+        `UPDATE request SET waiting = NULL, paused = NULL, approved = 1,
+           expires_at = ?
+         WHERE id = ? AND waiting IS NOT NULL AND EXISTS (
+           SELECT 1 FROM item WHERE request_id = request.id
+           AND state = 'queued')`,
+      )
+      .run(this.#now() + EXPIRES_MS, id);
+    if (changes === 0) return null;
+    this.#closeApprovals(db);
+    const queued = db
+      .prepare(
+        "SELECT count(*) AS n FROM item WHERE request_id = ? AND state = 'queued'",
+      )
+      .get(id);
+    return Number(queued?.n);
+  }
+
+  /** How often the user was asked in the last hour, by text or notification. */
+  #recentlyAsked(db: DatabaseSync): number {
+    const since = this.#now() - HOUR_MS;
+    // One that failed never reached the user, so it doesn't count.
+    const recent = db
+      .prepare(
+        `SELECT (SELECT count(*) FROM item JOIN request r ON r.id = request_id
+             WHERE kind = 'notice' AND state <> 'failed' AND r.created_at > ?)
+           + (SELECT count(*) FROM push
+             WHERE state NOT IN ('failed', 'gone') AND asked_at > ?) AS n`,
+      )
+      .get(since, since);
+    return Number(recent?.n);
+  }
+
+  #pushState({ state, asked_at }: Row): PushState {
+    const isStale = Number(asked_at) < this.#now() - STALE_PUSH_MS;
+    // It may have gone out, but a second one takes its place on the phone.
+    return state === "sending" && isStale ? "failed" : (state as PushState);
+  }
+
+  /**
+   * Saves a notification that asks the user to approve a request, for the
+   * caller to send. Returns null if this phone was already asked, or nothing is
+   * waiting, and "too_often" if there have been too many. `at` is always later
+   * than the one before, even if the clock was set back.
+   */
+  startPush(
+    id: string,
+    phone: string,
+    write: () => { sealed: Sealed; cancelProof: string; resultKey: string },
+  ): { sealed: Sealed; at: number } | "too_often" | null {
+    return this.#change((db) => {
+      this.#expire(db);
+      if (!this.#waiting(db).some((request) => request.id === id)) return null;
+      const last = db
+        .prepare("SELECT state, phone, asked_at FROM push WHERE request_id = ?")
+        .get(id);
+      if (last && last.phone === phone) {
+        const state = this.#pushState(last);
+        if (state !== "failed" && state !== "gone") return null;
       }
+      if (this.#recentlyAsked(db) >= NOTICES_PER_HOUR) return "too_often";
+      const { sealed, cancelProof, resultKey } = write();
+      const latest = db.prepare("SELECT max(stamp) AS stamp FROM push").get();
+      const at = Math.max(this.#now(), Number(latest?.stamp ?? 0) + 1);
+      db.prepare(
+        `INSERT OR REPLACE INTO push
+           (request_id, sealed_id, sealed, cancel_proof, result_key, phone,
+            state, asked_at, stamp)
+         VALUES (?, ?, ?, ?, ?, ?, 'sending', ?, ?)`,
+      ).run(
+        id,
+        sealed.id,
+        sealed.sealed,
+        cancelProof,
+        resultKey,
+        phone,
+        this.#now(),
+        at,
+      );
+      return { sealed, at };
+    });
+  }
+
+  finishPush(sealedId: string, state: Exclude<PushState, "sending">): void {
+    this.#change((db) =>
+      db
+        .prepare("UPDATE push SET state = ? WHERE sealed_id = ?")
+        .run(state, sealedId),
+    );
+  }
+
+  /** An open request that the user was sent a notification about. */
+  pushed(
+    sealedId: string,
+  ): { cancelProof: string; resultKey: string; phone: string } | null {
+    const row = this.#open()
+      .prepare(
+        `SELECT cancel_proof, result_key, phone FROM push JOIN request r ON r.id = request_id
+         WHERE sealed_id = ? AND sealed IS NOT NULL AND r.expires_at > ?`,
+      )
+      .get(sealedId, this.#now());
+    if (!row) return null;
+    return {
+      cancelProof: row.cancel_proof as string,
+      resultKey: row.result_key as string,
+      phone: row.phone as string,
+    };
+  }
+
+  /**
+   * Does what the user chose in the app. The caller must have checked that it
+   * was the user. Returns how many texts, or null if it isn't waiting any more.
+   */
+  answerPush(sealedId: string, action: "approve" | "cancel"): number | null {
+    return this.#change((db) => {
+      this.#expire(db);
+      const row = db
+        .prepare(
+          "SELECT request_id FROM push WHERE sealed_id = ? AND sealed IS NOT NULL",
+        )
+        .get(sealedId);
+      if (!row) return null;
+      const id = row.request_id as string;
+      return action === "approve"
+        ? this.#approve(db, id)
+        : this.#cancel(db, id);
     });
   }
 
@@ -397,14 +534,7 @@ export class Outbox {
         )
         .get(id);
       if (last && last.state !== "failed") return true;
-      // One that failed never reached the user, so it doesn't count.
-      const recent = db
-        .prepare(
-          `SELECT count(*) AS n FROM item JOIN request r ON r.id = request_id
-           WHERE kind = 'notice' AND state <> 'failed' AND r.created_at > ?`,
-        )
-        .get(now - HOUR_MS);
-      if (Number(recent?.n) >= NOTICES_PER_HOUR) return false;
+      if (this.#recentlyAsked(db) >= NOTICES_PER_HOUR) return false;
       db.prepare("DELETE FROM approval WHERE request_id = ?").run(id);
 
       const isUsed = db.prepare("SELECT 1 FROM approval WHERE code = ?");
@@ -455,16 +585,25 @@ export class Outbox {
 
   /**
    * The encrypted content of an open approval. Strangers can cause this, so it
-   * only reads, and never makes a lata that is sending wait.
+   * only reads, and never makes a lata that is sending wait. What was sent to a
+   * phone is only for that phone, while it is still the paired one.
    */
-  sealed(sealedId: string): Uint8Array | null {
+  sealed(
+    sealedId: string,
+    pairedPhone: () => string | null = () => null,
+  ): Uint8Array | null {
     const row = this.#open()
       .prepare(
-        `SELECT sealed FROM approval JOIN request r ON r.id = request_id
+        `SELECT sealed, phone FROM (
+           SELECT request_id, sealed_id, sealed, NULL AS phone FROM approval
+           UNION ALL SELECT request_id, sealed_id, sealed, phone FROM push)
+         JOIN request r ON r.id = request_id
          WHERE sealed_id = ? AND r.expires_at > ?`,
       )
       .get(sealedId, this.#now());
-    return (row?.sealed as Uint8Array | undefined) ?? null;
+    if (!row?.sealed) return null;
+    if (row.phone !== null && row.phone !== pairedPhone()) return null;
+    return row.sealed as Uint8Array;
   }
 
   /** What is being sent for agents. chat.db may have it before lata knows. */
@@ -572,6 +711,14 @@ export class Outbox {
       `DELETE FROM approval WHERE NOT EXISTS (
          SELECT 1 FROM request r JOIN item i ON i.request_id = r.id
          WHERE r.id = approval.request_id AND r.waiting IS NOT NULL
+           AND i.state = 'queued')`,
+    );
+    // The rest of the row still counts toward the hourly limit.
+    db.exec(
+      `UPDATE push SET sealed = NULL, cancel_proof = NULL, result_key = NULL
+       WHERE sealed IS NOT NULL AND NOT EXISTS (
+         SELECT 1 FROM request r JOIN item i ON i.request_id = r.id
+         WHERE r.id = push.request_id AND r.waiting IS NOT NULL
            AND i.state = 'queued')`,
     );
     db.prepare(

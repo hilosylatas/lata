@@ -25,9 +25,10 @@ These control [sending](#send-texts):
 | `LATA_SEND_BATCH_SIZE` | Most texts in one batch. Default `100`. |
 | `LATA_SEND_PAUSE_AFTER` | Pause a batch after this many texts in a row don't go through. Default `3`. |
 | `LATA_ALLOWED_RECIPIENTS_FILE` | Where allowed recipients are kept. Default `~/Library/Application Support/lata/allowed-recipients.json`. |
-| `LATA_NOTIFY` | Your own number or email, to [approve from your phone](#approve-from-your-phone). Set it together with `LATA_HILO_HOST`. |
+| `LATA_NOTIFY` | Your own number or email, to [approve by text](#approve-by-text). Set it together with `LATA_HILO_HOST`. A paired phone doesn't need either. |
 | `LATA_HILO_HOST` | Hostname of your hilo, such as `mac.example.com`. |
-| `LATA_APPROVAL_PAGE` | The page that shows what is waiting. Default `https://e.hilosylatas.dev/`. |
+| `LATA_APPROVAL_PAGE` | The page that shows what is waiting. Default `https://e.hilosylatas.dev/`. To pair a phone with another one, set it for that command. |
+| `LATA_PHONE_FILE` | Where the paired phone is kept. Default `~/Library/Application Support/lata/phone.json`. If you change it, do so for every client that launches lata, for hilo, and for the `phone` command. |
 | `LATA_OUTBOX_FILE` | Where texts wait to be sent. Default `~/Library/Application Support/lata/outbox.db`. |
 
 Only the [scheduled export](scheduled-export.md) uses these:
@@ -73,7 +74,27 @@ npm run outbox -- stop              # cancels everything not sent yet, in every 
 
 ### Approve from your phone
 
-This needs [hilo](https://github.com/hilosylatas/hilo), and an iPhone that uses the same Apple Account for iMessage as the Mac. Set `LATA_NOTIFY` and `LATA_HILO_HOST` for the MCP client that launches lata.
+This needs [hilo](https://github.com/hilosylatas/hilo), running on this Mac, and an iPhone. On the Mac, run this with the hostname of your hilo:
+
+```sh
+npm run phone -- pair mac.example.com   # also: status, test, remove
+```
+
+1. Scan the code with the iPhone's camera. On the page that opens, tap **Copy**, then add the page to your Home Screen.
+2. Open lata from the Home Screen, and tap **Paste**.
+3. Turn on notifications, and create a passkey. A test notification follows.
+
+When something needs your approval, your agent asks you on the Mac first, if it can and there are at most 5 texts. If you don't answer within a minute, or it can't ask, the phone gets a notification. Open it, check every recipient and text, then approve with Face ID or cancel.
+
+This works for every client that launches lata with sending on, without more settings. lata sends at most 5 notifications an hour. Approved texts go out only while lata is running.
+
+If notifications stop, run `npm run phone -- test`. It says whether you need to pair the phone again. You also need to if your hilo's hostname changes.
+
+One phone can be paired at a time, and pairing another replaces it. If you lose the phone, run `npm run phone -- remove`. Old passkeys stay in your password manager, but lata no longer accepts them.
+
+### Approve by text
+
+Without a paired phone, you can approve by replying to a text. This also needs hilo, and an iPhone that uses the same Apple Account for iMessage as the Mac. Set `LATA_NOTIFY` and `LATA_HILO_HOST` for the MCP client that launches lata.
 
 When something needs your approval, your agent asks you on the Mac first, if it can and there are at most 5 texts. If you don't answer within a minute, or it can't ask, lata texts you a link and a 6-digit code. Open the link to check every recipient and text. Then reply to that text with:
 
