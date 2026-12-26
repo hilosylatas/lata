@@ -2,7 +2,7 @@
   "name": "lata",
   "version": "0.1.0",
   "private": true,
-  "description": "Read-only MCP access to the macOS Messages database",
+  "description": "MCP access to the macOS Messages app and its database",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -11,6 +11,8 @@
   "scripts": {
     "dev": "node src/server.ts",
     "senders": "node src/senders-cli.ts",
+    "recipients": "node src/recipients-cli.ts",
+    "outbox": "node src/outbox-cli.ts",
     "export": "node src/export-cli.ts",
     "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",

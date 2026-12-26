@@ -24,6 +24,10 @@ You grant access in System Settings > Privacy & Security > Full Disk Access. Des
 > [!WARNING]
 > Access belongs to the app that launches lata, so everything that app runs can read these folders, not only lata.
 
+## Sending
+
+To let agents send, turn on [`LATA_SEND`](configuration.md#send-texts). macOS then asks once whether the app that launches lata may control Messages. If you said no, change it in System Settings > Privacy & Security > Automation.
+
 ## Install
 
 1. In your clone of this repo, run `npm ci`. There is no build step.

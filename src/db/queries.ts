@@ -21,6 +21,7 @@ export interface MessageRow {
   isFromMe: boolean;
   hasError: boolean;
   isSent: boolean;
+  isDelivered: boolean;
   isScheduled: boolean;
   itemType: number;
   associatedType: number;
@@ -41,6 +42,7 @@ const GROUP_STYLE = 43;
 const MESSAGE_COLUMNS = `
   m.ROWID AS rowId, m.guid, m.text, m.attributedBody, m.date, m.service,
   m.is_from_me AS isFromMe, m.error, m.is_sent AS isSent,
+  m.is_delivered AS isDelivered,
   m.schedule_type AS scheduleType, m.item_type AS itemType,
   m.associated_message_type AS associatedType,
   m.associated_message_guid AS associatedGuid,
@@ -61,6 +63,7 @@ function toMessage(row: RawRow): MessageRow {
     isFromMe: Boolean(row.isFromMe),
     hasError: Boolean(row.error),
     isSent: Boolean(row.isSent),
+    isDelivered: Boolean(row.isDelivered),
     isScheduled: Boolean(row.scheduleType),
     itemType: Number(row.itemType),
     associatedType: Number(row.associatedType),
@@ -134,6 +137,20 @@ export function messagesInChat(
   return statement.all(chatRowId, ...position, ...since, limit).map(toMessage);
 }
 
+export function messageByGuid(
+  db: DatabaseSync,
+  guid: string,
+): MessageRow | null {
+  const statement = db.prepare(
+    `SELECT ${MESSAGE_COLUMNS}, NULL AS chatRowId
+     FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id
+     WHERE m.guid = ?`,
+  );
+  statement.setReadBigInts(true);
+  const row = statement.get(guid);
+  return row ? toMessage(row) : null;
+}
+
 /** Returns null if the message is not in this chat, even if it is in another. */
 export function messageInChat(
   db: DatabaseSync,
@@ -195,6 +212,24 @@ export function chatByRowId(db: DatabaseSync, rowId: number): Chat | null {
 
 export function chatByGuid(db: DatabaseSync, guid: string): Chat | null {
   return toChat(db.prepare(`${CHAT_SQL} WHERE guid = ?`).get(guid));
+}
+
+/** Direct chats with one person. There can be more than one. */
+export function directChats(db: DatabaseSync, handle: string): Chat[] {
+  return db
+    .prepare(`${CHAT_SQL} WHERE lower(chat_identifier) = ? AND style <> ?`)
+    .all(handle, GROUP_STYLE)
+    .map(toChat)
+    .filter((chat) => chat !== null);
+}
+
+/** When a chat was last used. Zero if never. */
+export function lastUsed(db: DatabaseSync, chatRowId: number): bigint {
+  const statement = db.prepare(
+    "SELECT max(message_date) AS date FROM chat_message_join WHERE chat_id = ?",
+  );
+  statement.setReadBigInts(true);
+  return (statement.get(chatRowId)?.date as bigint | null) ?? 0n;
 }
 
 /**

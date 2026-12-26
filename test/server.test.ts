@@ -652,3 +652,37 @@ test("a group name is shown only if the user or a known sender set it", async (t
   assert.equal(await nameAfter("Renamed by me"), "Renamed by me");
   assert.equal(await nameAfter("Set before history", null), participants);
 });
+
+test("sending is off by default, and asks before texting someone new", async (t) => {
+  const off = await start(t);
+  const names = async ({ client }: typeof off) =>
+    (await client.listTools()).tools.map(({ name }) => name);
+  assert.ok(!(await names(off)).some((name) => name.includes("send_")));
+
+  let answer: "accept" | "decline" = "decline";
+  const on = await start(t, { LATA_SEND: "on" }, () => answer);
+  assert.ok((await names(on)).includes("send_batch"));
+  type Status = { send_id: string; state: string; counts: object };
+  const send = (request_id: string) =>
+    on.call<Status>("send_batch", {
+      texts: [
+        { to: "+15550100002", text: "hello" },
+        { to: "+15550100003", text: "hi" },
+      ],
+      request_id,
+    });
+  assert.deepEqual((await send("a")).counts, { cancelled: 2 });
+  assert.match(
+    on.questions[0] ?? "",
+    /1\. To: \+15550100002 \(not in Contacts\)\n {2}\| hello\n\n2\. To: \+15550100003 /,
+  );
+
+  // Approved, but it stays put: a server with a test database never sends.
+  answer = "accept";
+  const approved = await send("b");
+  assert.equal(approved.state, "queued");
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const { send_id } = approved;
+  const later = await on.call<Status>("get_send_status", { send_id });
+  assert.deepEqual(later.counts, { queued: 2 });
+});

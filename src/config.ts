@@ -1,8 +1,10 @@
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 export interface Config {
   chatDbPath: string;
+  /** False when the settings name another database, such as a copy. */
+  isOwnChatDb: boolean;
   addressBookDir: string;
   /** Country calling code assumed for numbers written without one. */
   defaultCountryCode: string;
@@ -28,6 +30,22 @@ export interface Config {
   remoteHistoryDays: number;
   /** How many tool calls remote requests can make in any hour. */
   remoteCallsPerHour: number;
+  /** Whether agents can send at all. */
+  sendEnabled: boolean;
+  /** Replies need no approval this many days after someone known wrote. */
+  sendReplyDays: number;
+  /** Shortest and longest wait between texts. */
+  sendGapSeconds: [number, number];
+  /** How many texts agents can send without approval in any hour. */
+  sendPerHour: number;
+  /** Most texts in one batch. */
+  sendBatchSize: number;
+  /** A batch pauses after this many texts in a row don't go through. */
+  sendPauseAfter: number;
+  /** Where texts wait to be sent. */
+  outboxPath: string;
+  /** Where people whom agents can text without approval are saved. */
+  allowedRecipientsPath: string;
 }
 
 function positive(
@@ -53,6 +71,21 @@ function whole(
     throw new Error(`${name} must be a whole number from 1 to ${max}`);
   }
   return value;
+}
+
+/** Reads "15", or a range such as "10-20". */
+function range(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  defaultValue: string,
+): [number, number] {
+  const match = /^(\d{1,4})(?:-(\d{1,4}))?$/.exec(env[name] || defaultValue);
+  const shortest = Number(match?.[1]);
+  const longest = Number(match?.[2] ?? match?.[1]);
+  if (!match || shortest < 1 || longest < shortest) {
+    throw new Error(`${name} must be seconds, such as 15 or 10-20`);
+  }
+  return [shortest, longest];
 }
 
 function list(value: string | undefined): string[] {
@@ -81,9 +114,27 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (unknownSenders !== "withhold" && unknownSenders !== "show") {
     throw new Error("LATA_UNKNOWN_SENDERS must be withhold or show");
   }
+  const send = env.LATA_SEND || "off";
+  if (send !== "on" && send !== "off") {
+    throw new Error("LATA_SEND must be on or off");
+  }
   const settings = join(library, "Application Support", "lata");
+  const ownChatDb = join(library, "Messages", "chat.db");
+  const chatDbPath = env.LATA_CHAT_DB || ownChatDb;
+  const isOwnChatDb = resolve(chatDbPath) === ownChatDb;
+  // A server with another database must not add to the outbox that a real one
+  // sends from.
+  const ownOutbox = join(settings, "outbox.db");
+  const outboxPath =
+    env.LATA_OUTBOX_FILE || (isOwnChatDb ? ownOutbox : `${chatDbPath}.outbox`);
+  if (!isOwnChatDb && resolve(outboxPath) === ownOutbox) {
+    throw new Error(
+      "LATA_OUTBOX_FILE must be a separate file when LATA_CHAT_DB is set",
+    );
+  }
   return {
-    chatDbPath: env.LATA_CHAT_DB || join(library, "Messages", "chat.db"),
+    chatDbPath,
+    isOwnChatDb,
     addressBookDir:
       env.LATA_ADDRESS_BOOK_DIR ||
       join(library, "Application Support", "AddressBook"),
@@ -101,5 +152,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     exportRetentionHours: positive(env, "LATA_EXPORT_RETENTION_HOURS", 24),
     remoteHistoryDays: whole(env, "LATA_REMOTE_HISTORY_DAYS", 7, 36_500),
     remoteCallsPerHour: whole(env, "LATA_REMOTE_CALLS_PER_HOUR", 120, 100_000),
+    sendEnabled: send === "on",
+    sendReplyDays: whole(env, "LATA_SEND_REPLY_DAYS", 7, 365),
+    sendGapSeconds: range(env, "LATA_SEND_GAP_SECONDS", "10-20"),
+    sendPerHour: whole(env, "LATA_SEND_PER_HOUR", 10, 1000),
+    sendBatchSize: whole(env, "LATA_SEND_BATCH_SIZE", 100, 1000),
+    sendPauseAfter: whole(env, "LATA_SEND_PAUSE_AFTER", 3, 1000),
+    outboxPath,
+    allowedRecipientsPath:
+      env.LATA_ALLOWED_RECIPIENTS_FILE ||
+      join(settings, "allowed-recipients.json"),
   };
 }

@@ -61,7 +61,10 @@ export interface MessageOutput {
   service: string | null;
   text: string | null;
   attachments: string[];
-  /** Present only on messages from this account that Messages marked failed. */
+  /**
+   * Present only on messages from this account that Messages marked failed. It
+   * can wrongly do that to a message that was delivered.
+   */
   failed?: true;
   /**
    * Present on messages the user scheduled with Send Later that had not been
@@ -114,7 +117,7 @@ export class WithheldTally {
 }
 
 /** U+FFFC marks where an attachment sits in the text. */
-function messageText(row: MessageRow): string | null {
+export function messageText(row: MessageRow): string | null {
   const decoded =
     row.attributedBody && decodeAttributedBody(row.attributedBody);
   return (decoded || row.text)?.replaceAll("\uFFFC", "").trim() || null;
@@ -221,7 +224,9 @@ export class MessageFormatter {
       service: row.service,
       text,
       attachments,
-      ...(row.isFromMe && row.hasError ? { failed: true as const } : {}),
+      ...(row.isFromMe && row.hasError && !row.isDelivered
+        ? { failed: true as const }
+        : {}),
       ...(row.isScheduled && !row.isSent ? { scheduled: true as const } : {}),
       ...(reaction ? { reaction } : {}),
     };

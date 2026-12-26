@@ -75,13 +75,52 @@ Tradeoff: message text sits in the synced folder, readable by that service, whic
 - [x] Stop other local programs from reaching lata: hilo starts it and holds the only connection, so there is no socket ([#9](https://github.com/hilosylatas/lata/issues/9), [design](design.md#security))
 - [x] Limits on remote requests, enforced by lata ([#8](https://github.com/hilosylatas/lata/issues/8))
 - [x] A LaunchAgent that starts both, checked against the real Messages database
-- [ ] A cloud agent's scheduled run picks up a new text through hilo, with nobody involved
+- [x] A cloud agent's scheduled run picks up a new text through hilo, with nobody involved
 - [x] Show reactions that may answer a message ([#10](https://github.com/hilosylatas/lata/issues/10))
 
 **Done when:** a cloud agent polls new texts unattended.
 
 ## 4. Run: sending, verified
 
-- [ ] Send with post-send verification against chat.db
-- [ ] SMS/RCS fallback for phone-number recipients
-- [ ] Idempotency keys, allowlists, rate limits
+Agents can reply to conversations, start new ones, and send a batch of individual texts. Every send is checked against chat.db. Sending is off until the user turns it on.
+
+- **Replies** need no approval if a contact or allowed sender in the chat has texted recently.
+- **Starting a conversation** needs approval, unless everyone in it is on a list of allowed recipients.
+- **A batch** needs one approval, which covers its exact recipients and texts.
+
+New group chats, attachments and sending reactions are not included.
+
+### 4a. Live test
+
+- [x] Find out which permissions macOS 27.3 asks for, and whether sending works unattended from a LaunchAgent ([#3](https://github.com/hilosylatas/lata/issues/3))
+- [x] Pass text to `osascript` without showing it in the process list
+- [x] Send to an existing group
+- [x] Record what chat.db shows for iMessage, SMS and RCS, for successes and failures
+
+**Done when:** the design says how to send, and how to tell what happened.
+
+### 4b. Local sending
+
+- [x] Send, then verify against the new row in chat.db
+- [x] Stop reading tools from marking a delivered message as `failed`
+- [x] SMS/RCS fallback for phone numbers, only after a definite iMessage error
+- [x] Outbox with pacing, idempotency keys and a pause after repeated failures; an interrupted send is never repeated
+- [x] Rules for replies, allowed recipients and approval, with an hourly limit on unapproved texts
+- [x] Tools to send one text or a batch, check results and cancel
+
+**Done when:** an MCP client on the Mac sends an approved batch, with a verified result for each text.
+
+### 4c. Approval from a phone
+
+- [ ] Approval page in hilo that shows every recipient and text
+- [ ] lata checks the passkey itself, for exactly what was approved
+- [ ] Text the user when something is waiting for approval
+
+**Done when:** the user approves a batch from a phone, away from the Mac.
+
+### 4d. Cloud agents
+
+- [ ] Offer the send tools to remote agents, with the same rules
+- [ ] Log each result without names, numbers or text
+
+**Done when:** a cloud agent answers a text unattended, and a batch approved from a phone goes out with verified results.
