@@ -12,6 +12,7 @@ Withholding unknown senders narrows who can try to give your agent instructions,
 ## Your messages
 
 - lata only ever reads the Messages database; it never changes it.
+- It needs access to [two folders](setup.md#folder-access), for Messages and Contacts, not your whole disk.
 - Message content is never logged by default.
 
 ## Unknown senders and sign-in codes
@@ -33,4 +34,4 @@ Each call is logged with its time, tool and message counts, without content, nam
 
 ## Other programs on your Mac
 
-lata doesn't listen on a socket, so other programs can't connect to it. But Full Disk Access belongs to the app that launches lata, or to Node when hilo starts it, not to lata alone. Other programs running as you may be able to use that access to read your messages. See [hilo's Security doc](https://github.com/hilosylatas/hilo/blob/main/docs/security.md#other-programs-on-your-mac).
+lata doesn't listen on a socket, so other programs can't connect to it. But folder access belongs to the app that launches lata, or to Node when hilo starts it, not to lata alone. Other programs running as you may be able to use that access to read your messages. See [hilo's Security doc](https://github.com/hilosylatas/hilo/blob/main/docs/security.md#other-programs-on-your-mac).

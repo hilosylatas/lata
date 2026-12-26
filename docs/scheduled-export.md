@@ -35,7 +35,7 @@ You need lata installed (`npm ci`) and a sync service that has a folder on the M
 
    Keep your copy out of the repo, because it holds real phone numbers. The other variables in [Configuration](configuration.md) work here too.
 
-4. In System Settings > Privacy & Security > Full Disk Access, add `/opt/homebrew/opt/node@26/bin/node` (press Cmd-Shift-G in the file picker to type the path). **This covers anything that Node runs from launchd, not only lata.** If macOS lets you choose folders (27.3 does), these are enough:
+4. In System Settings > Privacy & Security > Full Disk Access, add `/opt/homebrew/opt/node@26/bin/node` (press Cmd-Shift-G in the file picker to type the path). **This covers anything that Node runs from launchd, not only lata.** If macOS lets you choose folders ([27.3 does](setup.md#folder-access)), choose only these:
 
    - `~/Library/Messages`
    - `~/Library/Application Support/AddressBook`
@@ -92,7 +92,7 @@ The agent has to keep its list of processed files, and which withheld senders it
 - **Deleted files may still exist.** Many sync services keep deleted files in a trash or version history, often for weeks. Check yours.
 - **Deletion needs the Mac.** While it is asleep or off, old files stay in the folder.
 - **Long sync outages lose messages for the agent.** The script knows that a file was written, not that it was uploaded. A file deleted before it syncs never reaches the agent.
-- **Upgrading Node can end Full Disk Access.** `status.json` then reports an error. Remove Node from the list and add it again.
+- **Upgrading Node can end its folder access.** `status.json` then reports an error. Remove Node from the list and add it again.
 - **Contacts must be fully readable.** If any Contacts account can't be read, the run fails and the next one tries again, because people in that account would look like unknown senders. An account that stays unreadable stops the export until it is fixed.
 
 ## Reset or stop
@@ -106,4 +106,4 @@ launchctl bootout gui/$(id -u)/com.hilosylatas.lata-export
 rm ~/Library/LaunchAgents/com.hilosylatas.lata-export.plist
 ```
 
-Then delete the export folder, empty the sync service's trash, and turn off Full Disk Access for Node if nothing else needs it.
+Then delete the export folder, empty the sync service's trash, and turn off Node's folder access if nothing else needs it.

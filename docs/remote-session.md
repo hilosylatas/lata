@@ -34,7 +34,7 @@ You need a Claude subscription, Claude Code signed in on the Mac, and lata insta
 
    To limit which chats the agent can see, add an `env` object with `LATA_ALLOW_CHATS` or `LATA_DENY_CHATS` (see [Configuration](configuration.md#choose-chats)).
 
-3. In System Settings > Privacy & Security > Full Disk Access, enable the terminal app you will use, then quit and reopen it. If macOS lets you choose folders (27.3 does), these two are enough: `~/Library/Messages` and `~/Library/Application Support/AddressBook`.
+3. Give the terminal app you will use [access to lata's folders](setup.md#folder-access), then quit and reopen it.
 
 4. Start the session from `~/lata-poll`:
 
@@ -89,4 +89,4 @@ To allow a sender who isn't in your contacts, run `npm run senders -- allow "+1 
 
 ## Stop
 
-Exit the local session to end the agent's access. If you no longer need it, turn off Full Disk Access for the terminal app.
+Exit the local session to end the agent's access. If you no longer need it, turn off the terminal app's access to those folders.

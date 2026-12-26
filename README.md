@@ -46,7 +46,7 @@ Sending comes later, and only with delivery verification. Messages' scripting in
 
 > [!WARNING]
 > - Every incoming text is untrusted input to an AI agent. Think about who can text you before you connect an agent that can act on what it reads.
-> - lata needs Full Disk Access, which covers everything run by the app that launches it, not only lata.
+> - lata needs [access to two folders](docs/setup.md#folder-access), your messages and your contacts. macOS gives that access to the app that launches lata, so it covers everything that app runs.
 
 ## Remote access
 

@@ -6,15 +6,28 @@ This sets up lata for an MCP client on the same Mac. To reach it from the cloud,
 
 - A Mac that stays on, logged in, and signed in to Messages
 - Node 26 (Homebrew `node@26`)
-- Full Disk Access for the app that launches lata (your terminal or MCP client), to read Messages and Contacts
+- [Access to two folders](#folder-access) for the app that launches lata (your terminal or MCP client)
+
+## Folder access
+
+macOS protects your messages and contacts. lata needs access to these folders, and only reads them:
+
+| Folder | Why |
+| --- | --- |
+| `~/Library/Messages` | Your messages |
+| `~/Library/Application Support/AddressBook` | Contacts, for sender names and to recognize unknown senders |
+
+If your clone of lata is in a protected place, such as Documents, the app needs access to that folder too.
+
+You grant access in System Settings > Privacy & Security > Full Disk Access. Despite the name, macOS 27.3 lets you choose folders there. If your version doesn't, lata works with Full Disk Access, but that covers far more than it needs.
+
+> [!WARNING]
+> Access belongs to the app that launches lata, so everything that app runs can read these folders, not only lata.
 
 ## Install
 
-> [!WARNING]
-> Step 2 lets everything run by the app you choose read your protected files, not only lata.
-
 1. In your clone of this repo, run `npm ci`. There is no build step.
-2. In System Settings > Privacy & Security > Full Disk Access, enable the app that will launch lata, then restart it.
+2. Give the app that will launch lata [access to the folders above](#folder-access), then restart it.
 3. Add lata to your MCP client as a stdio server. For Claude Code:
 
    ```sh
