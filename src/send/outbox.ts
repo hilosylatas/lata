@@ -467,6 +467,17 @@ export class Outbox {
     return (row?.sealed as Uint8Array | undefined) ?? null;
   }
 
+  /** What is being sent for agents. chat.db may have it before lata knows. */
+  textsBeingSent(): string[] {
+    return this.#open()
+      .prepare(
+        `SELECT text FROM item WHERE state = 'sending' AND text IS NOT NULL
+         AND kind NOT IN ('notice', 'answer')`,
+      )
+      .all()
+      .map(({ text }) => text as string);
+  }
+
   /** Cancels a request, unless it was approved in the meantime. */
   decline(id: string, answer?: Answer): void {
     this.#change((db) => {

@@ -151,11 +151,8 @@ export function messageByGuid(
   return row ? toMessage(row) : null;
 }
 
-/**
- * What the user wrote in one chat since a row, in arrival order. Never what
- * others wrote: a sender can be faked, but not this.
- */
-export function ownMessagesInChat(
+/** What one chat got since a row, in arrival order. */
+export function messagesInChatAfter(
   db: DatabaseSync,
   chatRowId: number,
   after: number,
@@ -166,22 +163,45 @@ export function ownMessagesInChat(
      FROM chat_message_join j
      JOIN message m ON m.ROWID = j.message_id
      LEFT JOIN handle h ON h.ROWID = m.handle_id
-     WHERE j.chat_id = ? AND j.message_id > ? AND m.is_from_me = 1
+     WHERE j.chat_id = ? AND j.message_id > ?
      ORDER BY j.message_id LIMIT ?`,
   );
   statement.setReadBigInts(true);
   return statement.all(chatRowId, after, limit).map(toMessage);
 }
 
-/** Every address that messages reached the user at, or were sent from. */
-export function ownAddresses(db: DatabaseSync): string[] {
-  return db
-    .prepare(
-      `SELECT DISTINCT destination_caller_id AS id FROM message
-       WHERE destination_caller_id <> ''`,
-    )
-    .all()
-    .map(({ id }) => id as string);
+/** What was sent from the user's account around a date, in any chat. */
+export function sentBetween(
+  db: DatabaseSync,
+  after: number,
+  from: bigint,
+  to: bigint,
+): MessageRow[] {
+  const statement = db.prepare(
+    `SELECT ${MESSAGE_COLUMNS}, NULL AS chatRowId
+     FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id
+     WHERE m.ROWID > ? AND m.is_from_me = 1 AND m.date BETWEEN ? AND ?`,
+  );
+  statement.setReadBigInts(true);
+  return statement.all(after, from, to).map(toMessage);
+}
+
+/**
+ * Every address that messages reached the user at, or were sent from, and the
+ * date of the latest one.
+ */
+export function ownAddresses(
+  db: DatabaseSync,
+): { address: string; last: bigint }[] {
+  const statement = db.prepare(
+    `SELECT destination_caller_id AS address, max(date) AS last FROM message
+     WHERE destination_caller_id <> '' GROUP BY destination_caller_id`,
+  );
+  statement.setReadBigInts(true);
+  return statement.all().map(({ address, last }) => ({
+    address: address as string,
+    last: (last as bigint | null) ?? 0n,
+  }));
 }
 
 /** Returns null if the message is not in this chat, even if it is in another. */

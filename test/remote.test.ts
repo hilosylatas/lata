@@ -394,6 +394,56 @@ test("an outbox that can't be read doesn't look like a missing approval", async 
   assert.match(log(), /approval\/get: 1 failed/);
 });
 
+test("agents never see the user's replies about approval", async (t) => {
+  const { fixture, ana, list, history } = await start(t);
+  fixture.contacts("B", [
+    { first: "Me", phones: ["+15550100050"], emails: ["me@example.com"] },
+  ]);
+  const { next_cursor: cursor } = await list();
+  // As Messages stores a text between two of the user's own addresses.
+  const mine = ["+15550100050", "me@example.com"].map((id) => {
+    const handle = fixture.handle(id);
+    const chat = fixture.chat({ identifier: id, members: [handle] });
+    return { id, handle, chat };
+  });
+  const group = fixture.chat({
+    identifier: "chat123",
+    members: [ana.sender],
+    group: true,
+  });
+  for (const { id, handle, chat } of mine) {
+    const columns = { destination_caller_id: id };
+    for (const text of ["123456", " C\n", "c", "note 123456"]) {
+      const sent = fixture.message({
+        text,
+        chat,
+        columns: { ...columns, is_from_me: 1, is_sent: 1 },
+      });
+      fixture.message({ text, chat, sender: handle, columns });
+      if (text === "123456") {
+        fixture.reaction({ chat, to: sent, columns: { is_from_me: 1 } });
+      }
+    }
+  }
+  // Anywhere else, these are ordinary texts.
+  fixture.message({ text: "123456", ...ana });
+  fixture.message({ text: "c", chat: group, sender: ana.sender });
+
+  const own = [null, "note 123456", "note 123456"];
+  const page = await list({ cursor });
+  assert.deepEqual(texts(page), [...own, ...own, "123456", "c"]);
+  for (const message of page.messages) {
+    assert.notEqual(message.reaction?.to_text, "123456");
+  }
+  assert.equal(page.omitted, 12);
+  for (const { id } of mine) {
+    const result = await history({ chat: chatId(id) });
+    assert.deepEqual(texts(result), own);
+    assert.equal(result.messages[0]?.reaction?.to_text, null);
+    assert.equal(result.omitted, 6);
+  }
+});
+
 test("agents never see the link for approving, or its key", async (t) => {
   const { fixture, ana, list, history } = await start(t);
   const { next_cursor: cursor } = await list();

@@ -1284,9 +1284,9 @@ test("only the user's own new iMessage counts as a reply", async (t) => {
   const id = submit(batch(2));
   reply("c");
   const { code } = await ask(id);
-  // As a faked sender would look, and the second copy of every own message.
-  reply(code, { is_from_me: 0 });
-  reply("c", { is_from_me: 0 });
+  // As a faked sender would look.
+  reply(code, { is_from_me: 0, service: "SMS" });
+  reply("c", { is_from_me: 0, service: "SMS" });
   reply(code, { service: "SMS" });
   reply(code, { schedule_type: 2 });
   reply("c", {}, ago(DAY_MS));
@@ -1451,6 +1451,205 @@ test("a reply counts in a chat with any of the user's own addresses", async (t) 
   fixture.message({ text: code, chat, columns: { is_from_me: 1 } });
   while (service.status(id).state !== "finished") await setImmediate();
   assert.deepEqual(service.status(id).counts, { delivered: 1 });
+});
+
+/** Adds a second address of the user's, last used this long ago. */
+function secondAddress(
+  { fixture, ana }: Pick<ReturnType<typeof setUpPhone>, "fixture" | "ana">,
+  lastUsedMs: number,
+) {
+  fixture.message({
+    text: "hi",
+    ...ana,
+    at: ago(lastUsedMs),
+    columns: { destination_caller_id: MY_EMAIL },
+  });
+  const sender = fixture.handle(MY_EMAIL);
+  const chat = fixture.chat({ identifier: MY_EMAIL, members: [sender] });
+  /** What Messages stores when the user texts from there to the other one. */
+  return (text: string, columns: Columns = {}, at?: string) =>
+    fixture.message({
+      text,
+      chat,
+      sender,
+      ...(at && { at }),
+      columns: { destination_caller_id: ME, ...columns },
+    });
+}
+
+test("a reply counts even if Messages has only the received copy", async (t) => {
+  const all = setUpPhone(t);
+  const { service, one, work, ask, requests } = all;
+  const receive = secondAddress(all, 9 * DAY_MS);
+  work();
+  const first = one(STRANGER);
+  const { code } = await ask(first);
+  receive(code);
+  while (service.status(first).state !== "finished") await setImmediate();
+  assert.deepEqual(service.status(first).counts, { delivered: 1 });
+  const second = one(ANA);
+  await ask(second);
+  receive("c");
+  while (service.status(second).state !== "finished") await setImmediate();
+  assert.deepEqual(service.status(second).counts, { cancelled: 1 });
+  await aWhile();
+  // Two that ask, one text, and an answer to each reply.
+  assert.equal(requests.length, 5);
+});
+
+test("a received copy counts only from the user, by iMessage", async (t) => {
+  const all = setUpPhone(t);
+  const { fixture, ana, me, chat, service, one, work, ask, requests } = all;
+  const receive = secondAddress(all, 9 * DAY_MS);
+  work();
+  const id = one(STRANGER);
+  const { code } = await ask(id);
+  for (const text of [code, "c"]) {
+    receive(text, { service: "SMS" });
+    receive(text, { service: "RCS" });
+    receive(text, {}, ago(DAY_MS));
+    // Someone else, in their own chat, and somehow in the user's.
+    const columns = { destination_caller_id: ME };
+    fixture.message({ text, ...ana, columns });
+    fixture.message({ text, chat, sender: ana.sender, columns });
+    fixture.message({ text, chat: ana.chat, sender: me, columns });
+  }
+  await aWhile();
+  assert.equal(service.status(id).state, "waiting_for_approval");
+  assert.equal(requests.length, 1);
+});
+
+test("an address the user no longer uses can't approve", async (t) => {
+  const all = setUpPhone(t);
+  const { service, one, work, ask, requests } = all;
+  const receive = secondAddress(all, 31 * DAY_MS);
+  work();
+  const id = one(STRANGER);
+  const { code } = await ask(id);
+  receive(code);
+  await aWhile();
+  assert.equal(service.status(id).state, "waiting_for_approval");
+  assert.equal(requests.length, 1);
+});
+
+for (const isSentFirst of [true, false]) {
+  test(`both copies of a reply count once, ${isSentFirst ? "sent" : "received"} first`, async (t) => {
+    const all = setUpPhone(t);
+    const { config, service, one, work, ask, reply, requests } = all;
+    const other = new Outbox(config.outboxPath);
+    t.after(() => other.close());
+    const receive = secondAddress(all, 9 * DAY_MS);
+    work();
+    work(undefined, other);
+    const [early, late] = isSentFirst ? [reply, receive] : [receive, reply];
+    for (const isCancel of [false, true]) {
+      const before = requests.length;
+      const id = one(STRANGER, `text ${before}`);
+      const { code } = await ask(id);
+      const answer = isCancel ? "c" : code;
+      early(answer);
+      while (service.status(id).state !== "finished") await setImmediate();
+      late(answer);
+      await aWhile();
+      // One that asks and one answer, and the text if it was approved.
+      assert.equal(requests.length - before, isCancel ? 2 : 3);
+    }
+  });
+}
+
+for (const isSentFirst of [true, false]) {
+  test(`a late copy of a reply doesn't count for the next request, ${isSentFirst ? "sent" : "received"} first`, async (t) => {
+    const all = setUpPhone(t);
+    const { service, one, work, ask, reply, requests } = all;
+    const receive = secondAddress(all, 9 * DAY_MS);
+    const [early, late] = isSentFirst ? [reply, receive] : [receive, reply];
+    work();
+    const first = one(ANA);
+    await ask(first);
+    const second = one(STRANGER, "hi", undefined, first);
+    early("c");
+    while (requests.length < 2) await setImmediate();
+    await ask(second);
+    late("c");
+    await aWhile();
+    assert.equal(service.status(second).state, "waiting_for_approval");
+    // Two that ask, and one answer.
+    assert.equal(requests.length, 3);
+  });
+}
+
+test("what the user wrote before being asked gets no answer", async (t) => {
+  const { service, one, work, ask, reply, requests } = setUpPhone(t);
+  work();
+  reply("c");
+  const id = one(STRANGER);
+  await ask(id);
+  await aWhile();
+  assert.equal(service.status(id).state, "waiting_for_approval");
+  assert.equal(requests.length, 1);
+});
+
+/** Lets an agent text an address that lata can't know is the user's yet. */
+function newAddress({
+  fixture,
+  recipients,
+  chat,
+  me,
+}: ReturnType<typeof setUpPhone>) {
+  recipients.allow(MY_EMAIL);
+  const mine = fixture.handle(MY_EMAIL);
+  const elsewhere = fixture.chat({ identifier: MY_EMAIL, members: [mine] });
+  return {
+    elsewhere,
+    /** The copy that comes back, from the address that sent it. */
+    receive: () =>
+      fixture.message({
+        text: "c",
+        chat,
+        sender: me,
+        columns: { destination_caller_id: MY_EMAIL },
+      }),
+  };
+}
+
+test("what an agent sends to a new address of the user's isn't a reply", async (t) => {
+  const all = setUpPhone(t);
+  const { service, one, work, ask, requests } = all;
+  const { receive } = newAddress(all);
+  work();
+  const waiting = one(STRANGER);
+  await ask(waiting);
+  await service.wait(one(MY_EMAIL, "c"), 2000);
+  receive();
+  await aWhile();
+  assert.equal(service.status(waiting).state, "waiting_for_approval");
+  assert.equal(requests.length, 2);
+});
+
+test("nor is it before lata has found what it sent", async (t) => {
+  const all = setUpPhone(t);
+  const { fixture, service, one, work, ask, requests, replies } = all;
+  const { elsewhere, receive } = newAddress(all);
+  work();
+  const waiting = one(STRANGER);
+  await ask(waiting);
+  replies.push({ row: null });
+  const sent = one(MY_EMAIL, "c");
+  while (requests.length < 2) await setImmediate();
+  receive();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(service.status(sent).state, "sending");
+  assert.equal(service.status(waiting).state, "waiting_for_approval");
+  fixture.message({
+    text: "c",
+    chat: elsewhere,
+    columns: { is_from_me: 1, is_sent: 1, is_delivered: 1 },
+  });
+  await service.wait(sent, 2000);
+  assert.deepEqual(service.status(sent).counts, { delivered: 1 });
+  await aWhile();
+  assert.equal(service.status(waiting).state, "waiting_for_approval");
+  assert.equal(requests.length, 2);
 });
 
 test("declining does nothing once the user has approved", (t) => {
