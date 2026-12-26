@@ -14,6 +14,7 @@ import type {
   Waiting,
 } from "./outbox.ts";
 import { checkText, type SendPolicy } from "./policy.ts";
+import { formatRecipient, type Recipient } from "./recipient.ts";
 import { outcomeOf } from "./verify.ts";
 
 export interface SendStatus {
@@ -33,7 +34,7 @@ export interface SendStatus {
 /** What the user is asked to approve. */
 export interface Preview {
   id: string;
-  texts: { to: string; text: string | null; state: ItemState }[];
+  texts: { to: Recipient; text: string | null; state: ItemState }[];
 }
 
 function approvalText({
@@ -242,7 +243,7 @@ export function formatPreview({ texts }: Preview): string {
   return texts
     .map(({ to, text }, index) => {
       const lines = (text ?? "(deleted)").replace(/^/gm, "  | ");
-      return `${index + 1}. To: ${to}\n${lines}`;
+      return `${index + 1}. To: ${formatRecipient(to)}\n${lines}`;
     })
     .join("\n\n");
 }

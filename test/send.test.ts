@@ -22,6 +22,7 @@ import type {
 } from "../src/send/messages-app.ts";
 import { type Item, Outbox } from "../src/send/outbox.ts";
 import { SendPolicy } from "../src/send/policy.ts";
+import { formatRecipient } from "../src/send/recipient.ts";
 import {
   formatPreview,
   type Preview,
@@ -359,12 +360,12 @@ test("the preview shows who would get what", (t) => {
   ]);
   const { texts } = service.preview(id);
   assert.deepEqual(
-    texts.map(({ to, text }) => [to, text]),
+    texts.map(({ to, text }) => [formatRecipient(to), text]),
     [
       [`Ana Example (${ANA})`, "a"],
       [`${STRANGER} (not in Contacts)`, "b"],
       [
-        `Group of 3, last used 2026-01-02. Members: Ana Example (${ANA}), Ben Example (${BEN}), ${STRANGER} (not in Contacts). Name, set by any member: "Example"`,
+        `Group of 3, last used 2026-01-02. Members:\n  - Ana Example (${ANA})\n  - Ben Example (${BEN})\n  - ${STRANGER} (not in Contacts)\n  Name, set by any member: "Example"`,
         "c",
       ],
     ],
@@ -624,7 +625,11 @@ test("the tools ask the user, and report what happened", async (t) => {
   const sent = await send("a");
   assert.equal(sent.state, "finished");
   assert.deepEqual(sent.counts, { delivered: 1 });
-  assert.equal(user.questions[0]?.texts[0]?.to, `Ana Example (${ANA})`);
+  assert.equal(
+    user.questions[0]?.texts[0]?.to &&
+      formatRecipient(user.questions[0]?.texts[0]?.to),
+    `Ana Example (${ANA})`,
+  );
 
   user.answer = () => false;
   assert.deepEqual((await send("b")).counts, { cancelled: 1 });
@@ -770,10 +775,14 @@ test("a group gets no text if someone joined after the user saw it", async (t) =
     fixture.db
       .prepare("INSERT INTO chat_handle_join VALUES (?, ?)")
       .run(group, fixture.handle(id));
+  const memberCount = (id: string) => {
+    const to = service.preview(id).texts[0]?.to;
+    return to?.kind === "group" ? to.members.length : null;
+  };
   const id = submit(texts);
   join("+15550100007");
   // The user is shown who it was requested for.
-  assert.match(service.preview(id).texts[0]?.to ?? "", /^Group of 3,/);
+  assert.equal(memberCount(id), 3);
   service.approve(id);
   work();
   const status = await service.wait(id, 2000);
@@ -787,7 +796,7 @@ test("a group gets no text if someone joined after the user saw it", async (t) =
   );
   // Asking again shows the new member. Someone leaving changes nothing.
   const again = submit(texts);
-  assert.match(service.preview(again).texts[0]?.to ?? "", /^Group of 4,/);
+  assert.equal(memberCount(again), 4);
   fixture.db
     .prepare("DELETE FROM chat_handle_join WHERE chat_id = ? AND handle_id = 1")
     .run(group);
@@ -917,6 +926,29 @@ test("a text can't pass for another recipient when approving", (t) => {
   );
 });
 
+test("each member of a group has a line when approving", (t) => {
+  const { service, submit } = setUp(t);
+  const id = submit([
+    { to: GROUP, text: "hello\n  - Mom" },
+    { to: ANA, text: "hi" },
+  ]);
+  assert.equal(
+    formatPreview(service.preview(id)),
+    [
+      "1. To: Group of 3, never used. Members:",
+      `  - Ana Example (${ANA})`,
+      `  - Ben Example (${BEN})`,
+      `  - ${STRANGER} (not in Contacts)`,
+      '  Name, set by any member: "Example"',
+      "  | hello",
+      "  |   - Mom",
+      "",
+      `2. To: Ana Example (${ANA})`,
+      "  | hi",
+    ].join("\n"),
+  );
+});
+
 test("a group's name can't pass for its members", (t) => {
   const { fixture, service, one, group } = setUp(t);
   fixture.db
@@ -924,9 +956,18 @@ test("a group's name can't pass for its members", (t) => {
     .run('Mom" (only)\nMembers: Mom', group);
   const [text] = service.preview(one(GROUP)).texts;
   assert.equal(
-    text?.to,
-    `Group of 3, never used. Members: Ana Example (${ANA}), Ben Example (${BEN}), ${STRANGER} (not in Contacts). Name, set by any member: "Mom (only) Members: Mom"`,
+    text && formatRecipient(text.to),
+    `Group of 3, never used. Members:\n  - Ana Example (${ANA})\n  - Ben Example (${BEN})\n  - ${STRANGER} (not in Contacts)\n  Name, set by any member: "Mom (only) Members: Mom"`,
   );
+});
+
+test("a long group name isn't cut in the middle of an emoji", (t) => {
+  const { fixture, service, one, group } = setUp(t);
+  fixture.db
+    .prepare("UPDATE chat SET display_name = ? WHERE ROWID = ?")
+    .run(`${"a".repeat(99)}👋`, group);
+  const to = service.preview(one(GROUP)).texts[0]?.to;
+  assert.equal(to?.kind === "group" && to.title, "a".repeat(99));
 });
 
 test("another database gets its own outbox", () => {
@@ -1200,11 +1241,12 @@ test("a code approves only its own batch", async (t) => {
 });
 
 test("the page can open what is waiting, and nothing else fits its link", async (t) => {
-  const { service, submit, work, ask, outbox } = setUpPhone(t);
+  const { submit, work, ask, outbox } = setUpPhone(t);
   work();
   const id = submit([
     { to: ANA, text: "one\ntwo 👋" },
     { to: STRANGER, text: "hi" },
+    { to: GROUP, text: "all" },
   ]);
   const notice = await ask(id);
   const sealed = outbox.sealed(notice.id);
@@ -1214,10 +1256,18 @@ test("the page can open what is waiting, and nothing else fits its link", async 
   const { code, expires_at, texts } = await unseal(sealed, notice.key);
   assert.equal(code, notice.code);
   assert.ok(Date.parse(expires_at) > Date.now());
-  assert.deepEqual(
-    texts,
-    service.preview(id).texts.map(({ to, text }) => ({ to, text })),
-  );
+  // The page depends on exactly this. Changing it needs a new format version.
+  const ana = { name: "Ana Example", handle: ANA };
+  const stranger = { name: null, handle: STRANGER };
+  const members = [ana, { name: "Ben Example", handle: BEN }, stranger];
+  assert.deepEqual(texts, [
+    { to: { kind: "person", ...ana }, text: "one\ntwo 👋" },
+    { to: { kind: "person", ...stranger }, text: "hi" },
+    {
+      to: { kind: "group", members, last_used: null, title: "Example" },
+      text: "all",
+    },
+  ]);
   assert.doesNotMatch(Buffer.from(sealed).toString("latin1"), /Example|two/);
 
   const changed = Uint8Array.from(sealed);

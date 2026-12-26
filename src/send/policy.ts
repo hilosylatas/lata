@@ -17,6 +17,7 @@ import { MAX_SCAN, type ToolContext } from "../tools/messages.ts";
 import { readAnswer } from "./approval.ts";
 import type { Target } from "./messages-app.ts";
 import { OwnAddresses } from "./own-addresses.ts";
+import type { Person, Recipient } from "./recipient.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_TEXT = 2000;
@@ -197,26 +198,29 @@ export class SendPolicy {
    * enough, because several can share one and any member can change it.
    * `members` are the ones it had when the send was added.
    */
-  describe(target: Target, members: string[] | null): string {
+  describe(target: Target, members: string[] | null): Recipient {
     const { chatDb, contacts } = this.#context;
-    const name = (handle: string) => {
-      const known = contacts.nameFor(handle);
-      return known ? `${known} (${handle})` : `${handle} (not in Contacts)`;
-    };
-    if (target.kind === "person") return oneLine(name(target.handle));
+    const person = (handle: string): Person => ({
+      name: oneLine(contacts.nameFor(handle) ?? "") || null,
+      handle: oneLine(handle),
+    });
+    if (target.kind === "person") {
+      return { kind: "person", ...person(target.handle) };
+    }
     return chatDb.read((db) => {
       const [chat] = this.#chats(db, target);
-      if (!chat) return "A group that no longer exists";
-      const names = (members ?? chatParticipants(db, chat.rowId)).map(name);
-      const date = appleTimeToIso(lastUsed(db, chat.rowId))?.slice(0, 10);
-      const used = date ? `last used ${date}` : "never used";
-      // Last and in quotes, so that it can't pass for anything else.
-      const title = oneLine(chat.displayName ?? "")
-        .replaceAll('"', "")
-        .slice(0, 100);
-      return oneLine(
-        `Group of ${names.length}, ${used}. Members: ${names.join(", ")}.${title ? ` Name, set by any member: "${title}"` : ""}`,
-      );
+      if (!chat) return { kind: "missing_group" };
+      const handles = members ?? chatParticipants(db, chat.rowId);
+      const name = oneLine(chat.displayName ?? "").replaceAll('"', "");
+      // Again, because this can cut an emoji in half.
+      const title = oneLine(name.slice(0, 100));
+      return {
+        kind: "group",
+        members: handles.map(person),
+        last_used:
+          appleTimeToIso(lastUsed(db, chat.rowId))?.slice(0, 10) ?? null,
+        title: title || null,
+      };
     });
   }
 

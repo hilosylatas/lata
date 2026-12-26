@@ -1,4 +1,5 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
+import type { Recipient } from "./recipient.ts";
 
 // Lets the user check a send from a phone, without trusting whatever carries
 // it there. The page that shows it is served from somewhere else, and gets the
@@ -13,7 +14,7 @@ const LINK = /#\d+\/[^\s/]+\/[\w-]{43}\/[\w-]{43}/;
 export interface ApprovalContent {
   code: string;
   expires_at: string;
-  texts: { to: string; text: string | null }[];
+  texts: { to: Recipient; text: string | null }[];
 }
 
 export interface Sealed {

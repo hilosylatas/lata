@@ -143,6 +143,7 @@ The user can also approve by replying to a text from lata. hilo carries what is 
 3. The user replies with the code to approve that batch, or `c` to cancel it. lata reads the reply from chat.db.
 
 - **The ID is the hash of the encrypted batch,** so the front end can't swap it, even if it learns the key. The key keeps the front end from reading what is waiting.
+- **Recipients are sent in parts,** so that the page can show each name and number apart. In one line, names in Hebrew or Arabic can put a number next to the wrong person.
 - **The code says which batch the user read.** Another could take its place just before the reply, so `c` counts only if the user wrote it after the text about the current one was sent. The code isn't a secret that protects anything: what matters is who the reply is from.
 - **A reply counts only if** chat.db marks it as sent by the user, by iMessage, in a chat with themselves, after the text that asked. That can be the chat for any of their addresses, not only the one lata texted. Anyone who can send that could already text as the user.
 - **Agents can't text any of the user's own addresses** while this is on. chat.db lists them in `destination_caller_id`. Even while it's off, agents can't send them just `c` or six digits, because another client that shares the outbox may be waiting for an answer.
