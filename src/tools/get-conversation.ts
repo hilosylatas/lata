@@ -57,7 +57,7 @@ export function getConversation(
       );
     }
 
-    const formatter = new MessageFormatter(db, context, isKnown);
+    const formatter = new MessageFormatter(db, context, isKnown, oldest);
     const chatOutput = formatter.describeChat(chat);
     const withheld = new WithheldTally();
     const messages: MessageOutput[] = [];

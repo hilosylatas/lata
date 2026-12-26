@@ -13,6 +13,7 @@ const CHAT_SCHEMA = `
     date INTEGER, is_from_me INTEGER DEFAULT 0, error INTEGER DEFAULT 0,
     is_sent INTEGER DEFAULT 0, schedule_type INTEGER DEFAULT 0,
     item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0,
+    associated_message_guid TEXT, associated_message_emoji TEXT,
     balloon_bundle_id TEXT, cache_has_attachments INTEGER DEFAULT 0,
     group_title TEXT);
   CREATE TABLE handle (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT);
@@ -130,6 +131,31 @@ export class Fixture {
       });
     }
     return message;
+  }
+
+  /** As Messages stores it, with text that quotes the original. */
+  reaction(
+    options: Omit<FixtureMessage, "text" | "body"> & {
+      to: number;
+      type?: number;
+      emoji?: string;
+      prefix?: string;
+    },
+  ): number {
+    const { to, type = 2001, emoji = null, prefix = "p:0/", ...rest } = options;
+    const target = this.db
+      .prepare("SELECT guid, text FROM message WHERE ROWID = ?")
+      .get(to);
+    return this.message({
+      ...rest,
+      text: `Liked “${target?.text}”`,
+      columns: {
+        associated_message_type: type,
+        associated_message_guid: `${prefix}${target?.guid}`,
+        associated_message_emoji: emoji,
+        ...rest.columns,
+      },
+    });
   }
 
   link(chat: number, message: number, date = msToAppleTime(Date.now())): void {

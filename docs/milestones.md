@@ -43,7 +43,8 @@ A small script on the Mac polls lata on a schedule, with no AI session involved,
 - [x] Files are deleted after about a day, and the script's logs contain no message content
 - [x] Runs hourly from a LaunchAgent, using the stable Node path; document that Full Disk Access then covers anything that Node runs
 - [x] The agent only suggests tasks: it never replies or acts on what a text says
-- [ ] Run it for one to two weeks, then record usefulness and cost, and decide whether to keep or delete it
+- [x] Try it: ran for a day in December 2026, then turned off because hilo could replace it
+- [ ] Decide whether to keep or delete the export, once a cloud agent polls through hilo unattended
 
 Tradeoff: message text sits in the synced folder, readable by that service, which hilo is meant to avoid. This is an experiment, not the long-term design.
 
@@ -74,6 +75,8 @@ Tradeoff: message text sits in the synced folder, readable by that service, whic
 - [x] Stop other local programs from reaching lata: hilo starts it and holds the only connection, so there is no socket ([#9](https://github.com/hilosylatas/lata/issues/9), [design](design.md#security))
 - [x] Limits on remote requests, enforced by lata ([#8](https://github.com/hilosylatas/lata/issues/8))
 - [x] A LaunchAgent that starts both, checked against the real Messages database
+- [ ] A cloud agent's scheduled run picks up a new text through hilo, with nobody involved
+- [x] Show reactions that may answer a message ([#10](https://github.com/hilosylatas/lata/issues/10))
 
 **Done when:** a cloud agent polls new texts unattended.
 

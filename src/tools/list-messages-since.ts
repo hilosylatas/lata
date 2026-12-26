@@ -2,7 +2,7 @@ import { decodeCursor, encodeCursor } from "../cursor.ts";
 import { latestRowId, type MessageRow, messagesAfter } from "../db/queries.ts";
 import { msToAppleTime } from "../decode/timestamp.ts";
 import { LataError } from "../errors.ts";
-import { matches } from "../saved-filters.ts";
+import { type FilterTarget, matches } from "../saved-filters.ts";
 import {
   type ChatOutput,
   DEFAULT_LIMIT,
@@ -51,6 +51,10 @@ export function listMessagesSince(
   const oldest =
     args.sentAfter === undefined ? null : msToAppleTime(args.sentAfter);
   const filters = context.savedFilters.list();
+  const findFilter = (target: FilterTarget) =>
+    filters.find((filter) =>
+      matches(filter, target, context.defaultCountryCode),
+    );
   const isKnown = context.senders.check();
 
   return context.chatDb.read((db) => {
@@ -71,7 +75,13 @@ export function listMessagesSince(
       );
     }
 
-    const formatter = new MessageFormatter(db, context, isKnown);
+    const formatter = new MessageFormatter(
+      db,
+      context,
+      isKnown,
+      oldest,
+      (target) => findFilter(target) !== undefined,
+    );
     const withheld = new WithheldTally();
     const messages: ListMessagesResult["messages"] = [];
     const now = msToAppleTime(Date.now());
@@ -111,9 +121,7 @@ export function listMessagesSince(
         // Filter results must not reveal what an unknown sender wrote.
         text: show ? message.text : null,
       };
-      const hiddenBy = filters.find((filter) =>
-        matches(filter, target, context.defaultCountryCode),
-      );
+      const hiddenBy = findFilter(target);
       if (hiddenBy) {
         omitted += 1;
         omittedByFilter[hiddenBy.id] = (omittedByFilter[hiddenBy.id] ?? 0) + 1;
