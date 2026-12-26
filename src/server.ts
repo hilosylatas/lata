@@ -15,6 +15,8 @@ import { registerSendTools } from "./tools/send-tools.ts";
 
 /** Long enough for the user to notice the question and answer it. */
 const CONFIRM_TIMEOUT_MS = 5 * 60 * 1000;
+/** Shorter if lata can text the user next, because they may have walked away. */
+const CONFIRM_BEFORE_TEXT_MS = 60 * 1000;
 /** More than this is too much to check in a client's prompt. */
 const MAX_TEXTS_IN_PROMPT = 5;
 
@@ -113,11 +115,14 @@ const canAsk = () =>
  * Asks the user directly. The answer does not pass through the model. Returns
  * null if there was none.
  */
-async function askUser(message: string): Promise<boolean | null> {
+async function askUser(
+  message: string,
+  timeout = CONFIRM_TIMEOUT_MS,
+): Promise<boolean | null> {
   try {
     const { action } = await server.server.elicitInput(
       { message, requestedSchema: { type: "object", properties: {} } },
-      { timeout: CONFIRM_TIMEOUT_MS },
+      { timeout },
     );
     return action === "accept" ? true : action === "decline" ? false : null;
   } catch {
@@ -196,6 +201,7 @@ async function confirmSend(preview: Preview): Promise<boolean | null> {
   const what = length === 1 ? "this text" : `these ${length} texts`;
   return askUser(
     `Send ${what} from your account?\n\n${formatPreview(preview)}`,
+    config.approval ? CONFIRM_BEFORE_TEXT_MS : CONFIRM_TIMEOUT_MS,
   );
 }
 

@@ -75,7 +75,7 @@ npm run outbox -- stop              # cancels everything not sent yet, in every 
 
 This needs [hilo](https://github.com/hilosylatas/hilo), and an iPhone that uses the same Apple Account for iMessage as the Mac. Set `LATA_NOTIFY` and `LATA_HILO_HOST` for the MCP client that launches lata.
 
-When something needs your approval and you don't answer on the Mac, lata texts you a link and a 6-digit code. Open the link to check every recipient and text. Then reply to that text with:
+When something needs your approval, your agent asks you on the Mac first, if it can and there are at most 5 texts. If you don't answer within a minute, or it can't ask, lata texts you a link and a 6-digit code. Open the link to check every recipient and text. Then reply to that text with:
 
 - **the code,** to approve that batch
 - **`c`,** to cancel it
