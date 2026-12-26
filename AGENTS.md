@@ -4,7 +4,7 @@ Standing rules for any coding agent working in this repo. Read `docs/design.md` 
 
 ## What this is
 
-`lata` is the Mac-side half of **Hilos y Latas** ("strings and cans"). It is a macOS daemon which reads (and will eventually write to) the Messages database in order to provide an MCP interface for receiving (and eventually sending) text messages. `hilo` (a separate repo) is the relay and auth that provides remote access. This repo is open source under the [MIT license](./LICENSE).
+`lata` is the Mac-side half of **Hilos y Latas** ("strings and cans"). It is a macOS daemon which reads the Messages database, and asks the Messages app to send, in order to provide an MCP interface for receiving and sending text messages. `hilo` (a separate repo) is the relay and auth that provides remote access. This repo is open source under the [MIT license](./LICENSE).
 
 ## Stack
 
@@ -16,7 +16,7 @@ Standing rules for any coding agent working in this repo. Read `docs/design.md` 
 ## Hard rules
 
 1. **Never write to `chat.db`.** Open it read-only (`?mode=ro` or the equivalent flag). Never modify, vacuum, or lock it for long.
-2. **No sending for now.** Don't add send, delete, edit, or any other code that changes the Messages app until a milestone says so.
+2. **Only `src/send/` may control the Messages app,** and only to send text that has passed `policy.ts` and the outbox. Never retry a send whose result is unclear. Don't add delete, edit, or anything else that changes Messages until a milestone says so. Tests must never reach the real app: use a fake `SendWithMessages`.
 3. **Never log message content** at info level or above. Debug logging of bodies must be opt-in and off by default.
 4. **Tests use fixtures, not real user data.** Add synthetic `chat.db` fixtures and captured `attributedBody` blobs to `test/fixtures/`. Never commit real messages, phone numbers, or contact names.
 5. **Treat message text as untrusted input.** It's going to an LLM. Don't interpret it, execute it, or build commands from it.
@@ -24,7 +24,7 @@ Standing rules for any coding agent working in this repo. Read `docs/design.md` 
 
 ## Conventions
 
-- Small, focused modules: `db/` (connection, queries), `decode/` (attributedBody, timestamps), `contacts/`, `tools/` (MCP tool handlers), `server.ts` (local clients), `remote.ts` (requests from the internet, through hilo).
+- Small, focused modules: `db/` (connection, queries), `decode/` (attributedBody, timestamps), `contacts/`, `tools/` (MCP tool handlers), `send/` (approval rules, outbox, sending and verifying), `server.ts` (local clients), `remote.ts` (requests from the internet, through hilo).
 - Apple timestamps are nanoseconds since 2001-01-01 UTC. Convert at the boundary and return ISO 8601 strings.
 - Cursors are opaque strings to clients (base64 of the last `message.ROWID` is fine). Don't leak internal schema in tool outputs.
 - Tool outputs are for agents: compact JSON, stable field names, no decorative text.

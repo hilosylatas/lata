@@ -6,10 +6,17 @@ import { loadConfig } from "./config.ts";
 import { createContext } from "./context.ts";
 import { LataError } from "./errors.ts";
 import { conditionsShape } from "./saved-filters.ts";
+import { createSends } from "./send/create.ts";
+import { sendWithMessages } from "./send/messages-app.ts";
+import { formatPreview, type Preview } from "./send/service.ts";
+import { SendWorker } from "./send/worker.ts";
 import { READ_ONLY, registerReadTools } from "./tools/read-tools.ts";
+import { registerSendTools } from "./tools/send-tools.ts";
 
 /** Long enough for the user to notice the question and answer it. */
 const CONFIRM_TIMEOUT_MS = 5 * 60 * 1000;
+/** More than this is too much to check in a client's prompt. */
+const MAX_TEXTS_IN_PROMPT = 5;
 
 async function respond(run: () => unknown): Promise<CallToolResult> {
   try {
@@ -24,7 +31,8 @@ async function respond(run: () => unknown): Promise<CallToolResult> {
 
 // stdout carries the MCP protocol, so all logging must go to stderr. Never log
 // message content.
-const context = createContext(loadConfig());
+const config = loadConfig();
+const context = createContext(config);
 const { senders } = context;
 const server = new McpServer({ name: "lata", version: "0.1.0" });
 
@@ -98,27 +106,38 @@ server.registerTool(
   () => respond(() => ({ senders: senders.list() })),
 );
 
-/** Asks the user directly. The answer does not pass through the model. */
+const canAsk = () =>
+  server.server.getClientCapabilities()?.elicitation?.form !== undefined;
+
+/**
+ * Asks the user directly. The answer does not pass through the model. Returns
+ * null if there was none.
+ */
+async function askUser(message: string): Promise<boolean | null> {
+  try {
+    const { action } = await server.server.elicitInput(
+      { message, requestedSchema: { type: "object", properties: {} } },
+      { timeout: CONFIRM_TIMEOUT_MS },
+    );
+    return action === "accept" ? true : action === "decline" ? false : null;
+  } catch {
+    return null;
+  }
+}
+
 async function confirmAllow(sender: string): Promise<void> {
-  if (!server.server.getClientCapabilities()?.elicitation?.form) {
+  if (!canAsk()) {
     throw new LataError(
       `This client can't ask the user to confirm, so the sender was not allowed. The user can run this in the lata folder on the Mac: npm run senders -- allow "${sender}"`,
     );
   }
-  let action: string;
-  try {
-    const result = await server.server.elicitInput(
-      {
-        message: `Let AI agents read texts from ${sender}, who is not in your contacts? This includes past and future messages.`,
-        requestedSchema: { type: "object", properties: {} },
-      },
-      { timeout: CONFIRM_TIMEOUT_MS },
-    );
-    action = result.action;
-  } catch {
+  const answer = await askUser(
+    `Let AI agents read texts from ${sender}, who is not in your contacts? This includes past and future messages.`,
+  );
+  if (answer === null) {
     throw new LataError("The user did not answer. The sender was not allowed.");
   }
-  if (action !== "accept") {
+  if (!answer) {
     throw new LataError("The user declined. The sender was not allowed.");
   }
 }
@@ -170,6 +189,37 @@ server.registerTool(
   },
   ({ sender }) => respond(() => ({ removed: senders.remove(sender) })),
 );
+
+async function confirmSend(preview: Preview): Promise<boolean | null> {
+  const { length } = preview.texts;
+  if (!canAsk() || length > MAX_TEXTS_IN_PROMPT) return null;
+  const what = length === 1 ? "this text" : `these ${length} texts`;
+  return askUser(
+    `Send ${what} from your account?\n\n${formatPreview(preview)}`,
+  );
+}
+
+if (config.sendEnabled) {
+  const { outbox, service } = createSends(config, context);
+  registerSendTools(server, service, {
+    respond: (_, run) => respond(run),
+    ask: confirmSend,
+  });
+  if (config.isOwnChatDb) {
+    new SendWorker({
+      outbox,
+      chatDb: context.chatDb,
+      send: sendWithMessages,
+      config,
+    }).start(process.stdin);
+  } else {
+    // Another database can't show what was sent. This also means that tests
+    // can never text anyone.
+    console.error(
+      "lata: not sending, because LATA_CHAT_DB is another database",
+    );
+  }
+}
 
 await server.connect(new StdioServerTransport());
 console.error("lata: ready on stdio");

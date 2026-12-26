@@ -94,11 +94,53 @@ Resolve handles (phone numbers or emails) to names from the local AddressBook da
 
 Without hilo, `src/export-cli.ts` can write new messages to a synced folder for a cloud agent to read ([setup](scheduled-export.md)). It uses the same read path as `list_messages_since`, but is stricter: it needs an explicit chat list, or an explicit `all`, and always withholds unknown senders. The sync service can read what it writes, which goes against the goal below that a relay can't. It exists to find out whether scheduled polling is useful, and may be removed after that.
 
-## Send path (later)
+## Send path
 
-Sending through AppleScript is fire-and-forget -- the script returns success whether or not the message was delivered -- so every send must be verified against chat.db after a delay (look for the outgoing row and its error or delivery state) before we report it as sent. For phone-number recipients, a failed iMessage can fall back to SMS/RCS. Idempotency keys prevent double sends on retry.
+Agents on the Mac can send when the user turns it on. Approval from a phone and sending by remote agents come later ([milestone 4](milestones.md#4-run-sending-verified)). What this says about Messages comes from live tests on macOS 27.3, plus counts of past sends.
 
-Not in scope yet.
+### Sending
+
+- lata asks Messages to send, through `osascript`. The text goes in through stdin, because other programs can see a command's arguments.
+- **Permission:** macOS asks once whether the app that launched lata may control Messages (Automation). When a LaunchAgent starts it, that app is Node, so other programs that run that Node could send too. After that, sending works with the screen locked.
+- **One person** is addressed by number or email, on a chosen service. Addressing a direct chat by its ID also works, but Messages then picks the service, apparently the last one used.
+- **A group** can only be addressed by its chat ID. Several groups can share a name and even the same members, so approval must show more than the name.
+- Asking for SMS lets Messages use RCS if it can. There is no need to choose between them.
+
+### Verifying
+
+`osascript` reports success whether or not a message is delivered, so lata checks chat.db: it notes the last row before sending, then looks for a new outgoing row with the same text in the right chat. The row usually appears within a second. A long text with emoji and a link is still one row.
+
+| Row shows | Meaning |
+| --- | --- |
+| `is_delivered` | Delivered, even if an error appears later |
+| `is_sent`, no error | Sent. A group text or SMS may never be marked delivered |
+| An error, and neither sent nor delivered | Failed. A failed iMessage usually has error 22 |
+| Anything else | Unclear |
+
+- **Only a definite failure is retried,** once, as SMS/RCS, and only for a phone number. Retrying an unclear result could text someone twice.
+- **Messages can wrongly report a failure.** Two texts forced to SMS for an iPhone user arrived as RCS and were marked delivered. Exactly three minutes later, Messages marked them "Not Delivered" (error 4). Trying iMessage first avoids this case.
+- **Not detectable:** a landline or invalid number can look sent.
+- A chat's own service label can be out of date: a group labelled RCS sent by iMessage. Use the message's.
+
+### Approval
+
+A text could try to talk an agent into sending something, so the agent doesn't decide who it can text.
+
+- **Replies** go out without approval if a contact or allowed sender wrote in that chat in the last 7 days. Having texted someone before isn't enough, or a monthly batch would need approval only once. Reactions don't count, and a stranger's text never does, even with `LATA_UNKNOWN_SENDERS=show`.
+- **Anyone else** needs approval, unless every person in the conversation is an allowed recipient. That list is separate from allowed senders, and only the user can change it, on the Mac.
+- **A batch** goes out without approval only if every text in it could. Otherwise the user approves all of it once.
+- **An hourly limit** applies to texts sent without approval. Extra ones wait for approval instead of being refused.
+- The user sees each recipient's name and number, a group's members, and the exact text. Invisible characters are refused, except where emoji or a script needs them, and each line of a text is marked, so that a text can't hide something or pass for another recipient.
+
+### Outbox
+
+Texts wait in a small SQLite file that only the user can read, because several lata processes can run at once. Each text is deleted once it has a result.
+
+- Texts go out one at a time, 10 to 20 seconds apart. A single text goes ahead of a batch. The same text to the same person waits until the first has a result, or one message could count for both.
+- A batch pauses after three texts in a row fail or are unclear, or at once if macOS doesn't let lata control Messages.
+- lata notes its place in chat.db before asking Messages to send. If it stops midway, the next lata looks for the message, and never sends it again. A text that never got that far goes back in the queue.
+- Whatever hasn't been sent a day after it was added or approved expires.
+- Each request has an ID that the client chooses. Repeating a call returns the first result. IDs are remembered for 30 days.
 
 ## Operational constraints
 

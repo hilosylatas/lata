@@ -11,7 +11,8 @@ const CHAT_SCHEMA = `
     ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT UNIQUE NOT NULL,
     text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0, service TEXT,
     date INTEGER, is_from_me INTEGER DEFAULT 0, error INTEGER DEFAULT 0,
-    is_sent INTEGER DEFAULT 0, schedule_type INTEGER DEFAULT 0,
+    is_sent INTEGER DEFAULT 0, is_delivered INTEGER DEFAULT 0,
+    schedule_type INTEGER DEFAULT 0,
     item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0,
     associated_message_guid TEXT, associated_message_emoji TEXT,
     balloon_bundle_id TEXT, cache_has_attachments INTEGER DEFAULT 0,
@@ -63,6 +64,12 @@ export class Fixture {
   readonly addressBookDir = join(this.dir, "AddressBook");
   readonly filtersPath = join(this.dir, "lata", "filters.json");
   readonly allowedSendersPath = join(this.dir, "lata", "allowed-senders.json");
+  readonly allowedRecipientsPath = join(
+    this.dir,
+    "lata",
+    "allowed-recipients.json",
+  );
+  readonly outboxPath = join(this.dir, "lata", "outbox.db");
   readonly db = new DatabaseSync(this.chatDbPath);
   #count = 0;
 
@@ -76,6 +83,8 @@ export class Fixture {
       LATA_ADDRESS_BOOK_DIR: this.addressBookDir,
       LATA_FILTERS_FILE: this.filtersPath,
       LATA_ALLOWED_SENDERS_FILE: this.allowedSendersPath,
+      LATA_ALLOWED_RECIPIENTS_FILE: this.allowedRecipientsPath,
+      LATA_OUTBOX_FILE: this.outboxPath,
     };
   }
 

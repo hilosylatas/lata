@@ -12,7 +12,7 @@
 
 It reads the Messages database on an always-on Mac and exposes iMessage, SMS, and RCS conversations -- including mixed groups with Android users -- as MCP tools. It's built for agents that poll on a schedule and need to discover work that arrives by text, the way they already can with email.
 
-> **Status: early development.** The local, read-only MCP server works, and [hilo](https://github.com/hilosylatas/hilo) makes it reachable by cloud agents. Sending does not exist yet. See [milestones](docs/milestones.md). Without hilo, a cloud agent can read texts [by hand through a Claude Code session](docs/remote-session.md) or [on a schedule through a synced folder](docs/scheduled-export.md).
+> **Status: early development.** The local MCP server works, and [hilo](https://github.com/hilosylatas/hilo) makes reading available to cloud agents. Sending is new, off by default, and only for agents on the Mac. See [milestones](docs/milestones.md). Without hilo, a cloud agent can read texts [by hand through a Claude Code session](docs/remote-session.md) or [on a schedule through a synced folder](docs/scheduled-export.md).
 
 ## How it fits together
 
@@ -21,6 +21,7 @@ flowchart LR
     agent["Cloud agent<br/>(MCP client)"] -- "HTTPS + OAuth" --> hilo["<b>hilo</b><br/>relay + auth"]
     hilo -- "private pipe" --> lata["<b>lata</b><br/>this repo"]
     lata -. "read-only" .-> db[("Messages<br/>+ Contacts")]
+    lata -. "send, if on" .-> app["Messages app"]
 ```
 
 - **lata** (the can) runs on your Mac next to Messages.
@@ -35,8 +36,7 @@ Both are open source, and you can self-host the whole stack. Details are in [doc
 - Includes reactions by you or to your messages, since a thumbs up can be an answer. Filters out other people's reactions to each other, and group events, before anything reaches the agent
 - `add_filter`, `list_filters`, `remove_filter`: saved rules an agent can create to hide other noise, such as sign-in codes, from `list_messages_since`
 - Withholds messages from people who aren't in your contacts, reporting only that they wrote. `allow_sender`, `list_allowed_senders` and `remove_allowed_sender` manage exceptions, and you confirm each new one
-
-Sending comes later, and only with delivery verification. Messages' scripting interface reports success whether or not a message was delivered, so lata will check the Messages database before reporting a send as sent.
+- `send_message`, `send_batch`, `get_send_status`, `cancel_send`: send texts, if you [turn it on](docs/configuration.md#send-texts). Agents can reply to people you know, and need your approval to start a conversation. Messages' scripting interface reports success whether or not a message was delivered, so lata checks the Messages database before it reports a text as sent
 
 ## Get started
 

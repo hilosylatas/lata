@@ -2,6 +2,13 @@ import { closeSync, openSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { LataError } from "../errors.ts";
 
+/** Messages is using the database. Trying again soon should work. */
+export class BusyError extends LataError {
+  constructor() {
+    super("The Messages database is busy. Try again.");
+  }
+}
+
 const BUSY_TIMEOUT_MS = 1000;
 const BUSY_ATTEMPTS = 3;
 const SQLITE_BUSY = 5;
@@ -51,7 +58,7 @@ export class ChatDb {
         this.close();
         if (!isBusy(error)) throw error;
         if (attempt === BUSY_ATTEMPTS) {
-          throw new LataError("The Messages database is busy. Try again.");
+          throw new BusyError();
         }
       }
     }

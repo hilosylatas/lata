@@ -11,9 +11,20 @@ Withholding unknown senders narrows who can try to give your agent instructions,
 
 ## Your messages
 
-- lata only ever reads the Messages database; it never changes it.
+- lata only ever reads the Messages database; it never changes it. To send, it asks the Messages app.
 - It needs access to [two folders](setup.md#folder-access), for Messages and Contacts, not your whole disk.
 - Message content is never logged by default.
+
+## Sending
+
+Sending is off by default. When it's on:
+
+- **Agents can reply without asking you** in chats where a contact or allowed sender wrote recently. In a group, that includes everyone in it. A reply could contain anything the agent knows, so limit what else it can read.
+- Everything else needs [your approval](configuration.md#send-texts), unless you allowed the recipient. An agent that can run commands on your Mac could approve its own texts, so don't give one that access.
+- lata checks the Messages database after each send, but a landline or invalid number can still look sent.
+- SMS and RCS texts may not be encrypted.
+- macOS lets the app that launches lata control Messages. Everything that app runs can then send texts too, without these limits.
+- Texts waiting to be sent are kept in a file that only your account can read, and deleted once they have a result.
 
 ## Unknown senders and sign-in codes
 
@@ -25,7 +36,7 @@ If you allow or save the sender, their codes reach the agent: a saved filter hid
 
 lata enforces these limits itself, so breaking into hilo's front end doesn't lift them. Remote agents get less than local ones:
 
-- Only `list_messages_since` and `get_conversation`. Filters and allowed senders can be changed only on the Mac.
+- Only `list_messages_since` and `get_conversation`, so they can't send. Filters and allowed senders can be changed only on the Mac.
 - Only the chats in `LATA_ALLOW_CHATS`, which must be set.
 - Unknown senders are withheld even with `LATA_UNKNOWN_SENDERS=show`.
 - [Limits on history and calls](configuration.md#environment-variables). Restarting resets the count of calls.
