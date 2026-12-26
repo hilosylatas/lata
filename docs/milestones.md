@@ -127,3 +127,16 @@ The user gets a text with a link and a code, and replies to approve. hilo isn't 
 - [ ] Log each result without names, numbers or text
 
 **Done when:** a cloud agent answers a text unattended, and a batch approved from a phone goes out with verified results.
+
+### 4e. Allow a sender from a phone
+
+An agent can already ask to allow a sender, but the user can only confirm it on the Mac. This uses the same code and reply as [approving a send](design.md#approval-from-a-phone), without the page: the sender fits in the text. It doesn't depend on 4d.
+
+- [ ] When the user doesn't confirm on the Mac, text them who the sender is, what allowing them means, and a code
+- [ ] Change the list only when the user replies with the code; `c` cancels
+- [ ] Put only a valid number, short code or email in that text, so that an agent can't add its own wording
+- [ ] Share the limits on sends waiting for approval: one request at a time, and 5 texts an hour
+
+Removing a sender needs no code, because it only narrows what agents can read.
+
+**Done when:** the user allows a sender from a phone, away from the Mac, and nothing an agent does can allow one without the user.
