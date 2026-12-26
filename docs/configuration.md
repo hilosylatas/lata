@@ -27,7 +27,7 @@ These control [sending](#send-texts):
 | `LATA_ALLOWED_RECIPIENTS_FILE` | Where allowed recipients are kept. Default `~/Library/Application Support/lata/allowed-recipients.json`. |
 | `LATA_NOTIFY` | Your own number or email, to [approve from your phone](#approve-from-your-phone). Set it together with `LATA_HILO_HOST`. |
 | `LATA_HILO_HOST` | Hostname of your hilo, such as `mac.example.com`. |
-| `LATA_APPROVAL_PAGE` | The page that shows what is waiting. Default `https://etiqueta.hilosylatas.dev/`. |
+| `LATA_APPROVAL_PAGE` | The page that shows what is waiting. Default `https://e.hilosylatas.dev/`. |
 | `LATA_OUTBOX_FILE` | Where texts wait to be sent. Default `~/Library/Application Support/lata/outbox.db`. |
 
 Only the [scheduled export](scheduled-export.md) uses these:
