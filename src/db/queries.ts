@@ -24,6 +24,9 @@ export interface MessageRow {
   isScheduled: boolean;
   itemType: number;
   associatedType: number;
+  /** The message a reaction is about, with a prefix. See decodeReaction. */
+  associatedGuid: string | null;
+  associatedEmoji: string | null;
   hasBalloon: boolean;
   hasAttachments: boolean;
   sender: string | null;
@@ -40,6 +43,8 @@ const MESSAGE_COLUMNS = `
   m.is_from_me AS isFromMe, m.error, m.is_sent AS isSent,
   m.schedule_type AS scheduleType, m.item_type AS itemType,
   m.associated_message_type AS associatedType,
+  m.associated_message_guid AS associatedGuid,
+  m.associated_message_emoji AS associatedEmoji,
   m.balloon_bundle_id IS NOT NULL AS hasBalloon,
   m.cache_has_attachments AS hasAttachments, h.id AS sender`;
 
@@ -59,6 +64,8 @@ function toMessage(row: RawRow): MessageRow {
     isScheduled: Boolean(row.scheduleType),
     itemType: Number(row.itemType),
     associatedType: Number(row.associatedType),
+    associatedGuid: row.associatedGuid as string | null,
+    associatedEmoji: row.associatedEmoji as string | null,
     hasBalloon: Boolean(row.hasBalloon),
     hasAttachments: Boolean(row.hasAttachments),
     sender: row.sender as string | null,
@@ -125,6 +132,24 @@ export function messagesInChat(
   const position = before ? [before.date, before.rowId] : [];
   const since = oldest === null ? [] : [oldest];
   return statement.all(chatRowId, ...position, ...since, limit).map(toMessage);
+}
+
+/** Returns null if the message is not in this chat, even if it is in another. */
+export function messageInChat(
+  db: DatabaseSync,
+  guid: string,
+  chatRowId: number,
+): MessageRow | null {
+  const statement = db.prepare(
+    `SELECT ${MESSAGE_COLUMNS}, j.chat_id AS chatRowId
+     FROM message m
+     JOIN chat_message_join j ON j.message_id = m.ROWID AND j.chat_id = ?
+     LEFT JOIN handle h ON h.ROWID = m.handle_id
+     WHERE m.guid = ?`,
+  );
+  statement.setReadBigInts(true);
+  const row = statement.get(chatRowId, guid);
+  return row ? toMessage(row) : null;
 }
 
 /**

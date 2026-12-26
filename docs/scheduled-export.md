@@ -60,7 +60,7 @@ After editing the plist, run `launchctl bootout gui/$(id -u)/com.hilosylatas.lat
 
 | File | Contents |
 | --- | --- |
-| `messages-20260102T030700000Z.json` | `messages`, with the same fields as `list_messages_since`, and `withheld`: unknown senders who wrote, without what they said. Written only when there is something new. |
+| `messages-20260102T030700000Z.json` | `messages`, with the same fields as `list_messages_since` (including reactions that may answer a message), and `withheld`: unknown senders who wrote, without what they said. Written only when there is something new. |
 | `status.json` | `checked_at`, `ok`, `error`, `latest_file` and `skipped_old` (see below). Replaced on every run. No message content. |
 
 - Both files have the same fixed `notes` field, which tells the agent how to treat their contents.

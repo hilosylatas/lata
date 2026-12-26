@@ -56,10 +56,23 @@ On modern macOS most message text lives only in the `attributedBody` column (an 
 
 Polling agents pay for every token. Filter on the Mac before returning:
 
-- collapse tapbacks or reactions into the message they react to (or omit them)
+- omit reactions between other people, and return the ones that may be an answer (see below)
 - omit delivery and read-receipt noise
 - optional allow and deny lists of chats, set by the user in lata's configuration
 - saved filters, created by agents through MCP tools
+
+### Reactions
+
+A thumbs up can answer a question, so both tools return reactions by the user and reactions to the user's messages. Other people's reactions to each other are only counted, because a busy group would flood the agent. This misses some useful cases, such as several people agreeing to someone else's plan.
+
+- Each reaction is its own entry, with the emoji and the ID and start of the original message, which may have come in an earlier poll. Messages stores reactions from SMS and RCS the same way. A few arrive as ordinary texts (`Liked "..."`), and are returned as such.
+- Taking a reaction back deletes its row and adds a new one (checked on macOS 27.3), so a later poll reports it as `removed`. If both happen between two polls, only the removal is seen. Changing a reaction also replaces its row, so the latest one counts.
+- The original's text is left out if its sender is unknown or it is past the history limit for remote requests. Messages also puts a quote of the original in the reaction's own text, so lata never returns that.
+- A reaction is omitted if its original is missing or in a different chat, which could be one the user has hidden.
+- Unknown senders' reactions to the user are counted in `withheld`, like their messages.
+- Saved filters on a sender or chat hide reactions too. Filters with a text or number condition never do, because a reaction has no text of its own. If a filter hides the original, the reaction is still returned but without the original's text, so a thumbs up on a sign-in code doesn't send the code. This uses the filters in place at the time of the poll. `get_conversation` ignores filters here too.
+
+### Saved filters
 
 Saved filters exist because wording can't be hardcoded: sign-in codes and other noise vary by company and language. An agent adds rules from what it sees, combining sender, chat, plain phrases and number length. There are no regular expressions, because a bad one could hang the server. Filters are stored on the Mac in a JSON file and apply to `list_messages_since` for every client. `get_conversation` ignores them, so a message hidden by mistake can still be found, and each poll reports how many messages each filter hid.
 
@@ -79,7 +92,7 @@ Resolve handles (phone numbers or emails) to names from the local AddressBook da
 
 ### Scheduled export (experiment)
 
-Until hilo exists, `src/export-cli.ts` can write new messages to a synced folder for a cloud agent to read ([setup](scheduled-export.md)). It uses the same read path as `list_messages_since`, but is stricter: it needs an explicit chat list, or an explicit `all`, and always withholds unknown senders. The sync service can read what it writes, which goes against the goal below that a relay can't. It exists to find out whether scheduled polling is useful, and may be removed after that.
+Without hilo, `src/export-cli.ts` can write new messages to a synced folder for a cloud agent to read ([setup](scheduled-export.md)). It uses the same read path as `list_messages_since`, but is stricter: it needs an explicit chat list, or an explicit `all`, and always withholds unknown senders. The sync service can read what it writes, which goes against the goal below that a relay can't. It exists to find out whether scheduled polling is useful, and may be removed after that.
 
 ## Send path (later)
 

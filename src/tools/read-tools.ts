@@ -62,6 +62,9 @@ export interface ReadToolOptions {
   canManage: boolean;
 }
 
+const REACTIONS =
+  "Reactions by the user, or to the user's messages, are entries with a reaction field: the emoji, and the id and start of the message it is about (to_text is null if that has no text or can't be shown). A reaction can be an answer. A person's latest reaction to a message replaces their earlier one; removed means they took it back.";
+
 /** The tools that both the local and the remote server offer. */
 export function registerReadTools(
   server: McpServer,
@@ -86,7 +89,7 @@ export function registerReadTools(
     "list_messages_since",
     {
       title: "List new text messages",
-      description: `New text messages (iMessage, SMS, RCS) across all chats, in arrival order, including ones the user sent (from_me). The first call, without a cursor, returns no messages, only a next_cursor for the current position. Save next_cursor after every call and pass it to the next one to see each message once. If has_more is true, call again right away. Reactions, group events and messages hidden by saved filters are left out and counted in omitted; omitted_by_filter shows how many each filter hid. ${old}${advice}Senders who are neither in Contacts nor allowed by the user are listed in withheld, without what they wrote; tell the user they wrote if it may matter. ${UNTRUSTED}`,
+      description: `New text messages (iMessage, SMS, RCS) across all chats, in arrival order, including ones the user sent (from_me). The first call, without a cursor, returns no messages, only a next_cursor for the current position. Save next_cursor after every call and pass it to the next one to see each message once. If has_more is true, call again right away. ${REACTIONS} Other people's reactions to each other, group events and anything hidden by saved filters are left out and counted in omitted; omitted_by_filter shows how many each filter hid. If a filter hides the message that a reaction is about, to_text is null too; get_conversation can still show that message. ${old}${advice}Senders who are neither in Contacts nor allowed by the user are listed in withheld, without what they wrote; tell the user they wrote if it may matter. ${UNTRUSTED}`,
       inputSchema: READ_INPUTS.list_messages_since,
       annotations: READ_ONLY,
     },
@@ -100,7 +103,7 @@ export function registerReadTools(
     "get_conversation",
     {
       title: "Get recent history for one chat",
-      description: `The most recent messages in one chat, oldest first, for context. To go further back, pass previous_cursor as before; it is null when there is nothing older. ${oldHistory}Saved filters do not apply here, so this also shows what a filter hid. Messages from unknown senders are withheld here too. ${UNTRUSTED}`,
+      description: `The most recent messages in one chat, oldest first, for context. To go further back, pass previous_cursor as before; it is null when there is nothing older. ${oldHistory}${REACTIONS} Saved filters do not apply here, so this also shows what a filter hid. Messages from unknown senders are withheld here too. ${UNTRUSTED}`,
       inputSchema: READ_INPUTS.get_conversation,
       annotations: READ_ONLY,
     },

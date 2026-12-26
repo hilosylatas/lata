@@ -3,11 +3,11 @@ import { normalizeHandle } from "./contacts/normalize.ts";
 import { decodeChatId, encodeChatId } from "./cursor.ts";
 import type { Chat, MessageRow } from "./db/queries.ts";
 
-/** Rows that are not messages someone wrote. */
+/** Rows that are not messages someone wrote. Reactions are handled separately. */
 export function isNoise(row: MessageRow): boolean {
   // Group renames, people joining or leaving, location sharing.
   if (row.itemType !== 0) return true;
-  // 1000: stickers, 2000s: tapbacks, 3000s: removed tapbacks, 4000s: poll votes.
+  // 1000: stickers, 2000s and 3000s: reactions, 4000s: poll votes.
   return row.associatedType >= 1000;
 }
 

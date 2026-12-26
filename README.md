@@ -32,7 +32,7 @@ Both are open source, and you can self-host the whole stack. Details are in [doc
 
 - `list_messages_since(cursor)`: new messages since the last poll, each seen exactly once, with sender names resolved from Contacts
 - `get_conversation(chat)`: recent history for one conversation, for context
-- Filters out tapbacks and group events before anything reaches the agent
+- Includes reactions by you or to your messages, since a thumbs up can be an answer. Filters out other people's reactions to each other, and group events, before anything reaches the agent
 - `add_filter`, `list_filters`, `remove_filter`: saved rules an agent can create to hide other noise, such as sign-in codes, from `list_messages_since`
 - Withholds messages from people who aren't in your contacts, reporting only that they wrote. `allow_sender`, `list_allowed_senders` and `remove_allowed_sender` manage exceptions, and you confirm each new one
 
