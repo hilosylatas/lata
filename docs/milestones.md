@@ -116,8 +116,8 @@ The user gets a text with a link and a code, and replies to approve. hilo isn't 
 
 - [x] Live test: a text to yourself alerts the phone, and lata can recognize the reply
 - [x] Text the user when something is waiting for approval, and read the reply
-- [ ] hilo passes on what is waiting, encrypted
-- [ ] Page outside hilo that checks it, and shows every recipient and text
+- [x] hilo passes on what is waiting, encrypted
+- [x] Page outside hilo that checks it, and shows every recipient and text
 
 **Done when:** the user approves a batch from a phone, away from the Mac.
 
