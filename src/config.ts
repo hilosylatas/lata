@@ -12,7 +12,7 @@ export interface ApprovalConfig {
   page: string;
 }
 
-const APPROVAL_PAGE = "https://etiqueta.hilosylatas.dev/";
+const APPROVAL_PAGE = "https://e.hilosylatas.dev/";
 
 export interface Config {
   chatDbPath: string;
