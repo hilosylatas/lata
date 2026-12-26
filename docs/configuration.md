@@ -25,6 +25,9 @@ These control [sending](#send-texts):
 | `LATA_SEND_BATCH_SIZE` | Most texts in one batch. Default `100`. |
 | `LATA_SEND_PAUSE_AFTER` | Pause a batch after this many texts in a row don't go through. Default `3`. |
 | `LATA_ALLOWED_RECIPIENTS_FILE` | Where allowed recipients are kept. Default `~/Library/Application Support/lata/allowed-recipients.json`. |
+| `LATA_NOTIFY` | Your own number or email, to [approve from your phone](#approve-from-your-phone). Set it together with `LATA_HILO_HOST`. |
+| `LATA_HILO_HOST` | Hostname of your hilo, such as `mac.example.com`. |
+| `LATA_APPROVAL_PAGE` | The page that shows what is waiting. Default `https://etiqueta.hilosylatas.dev/`. |
 | `LATA_OUTBOX_FILE` | Where texts wait to be sent. Default `~/Library/Application Support/lata/outbox.db`. |
 
 Only the [scheduled export](scheduled-export.md) uses these:
@@ -58,7 +61,7 @@ npm run senders -- allow "+1 555 010 0001"   # also: list, remove
 
 Set `LATA_SEND=on` for the MCP client that launches lata. The first time lata sends, macOS asks whether that app may control Messages.
 
-Agents can reply when someone you know has written recently. Anything else needs your approval, and your agent asks you for it if it can. You can also review what is waiting on the Mac:
+Agents can reply when someone you know has written recently. Anything else needs your approval, and your agent asks you for it if it can. Only one request can wait for approval at a time. If your agent needs to send something else, you can deal with the first one, or tell the agent to discard it. You can also review what is waiting on the Mac:
 
 ```sh
 npm run outbox -- list
@@ -67,6 +70,23 @@ npm run outbox -- stop              # cancels everything not sent yet, in every 
 ```
 
 `show`, `cancel`, `pause` and `resume` also take a `SEND_ID`. Texts go out only while lata is running, so when you close your MCP client, a batch stops after the text being sent, and continues the next time the client starts lata.
+
+### Approve from your phone
+
+This needs [hilo](https://github.com/hilosylatas/hilo), and an iPhone that uses the same Apple Account for iMessage as the Mac. Set `LATA_NOTIFY` and `LATA_HILO_HOST` for the MCP client that launches lata.
+
+When something needs your approval and you don't answer on the Mac, lata texts you a link and a 6-digit code. Open the link to check every recipient and text. Then reply to that text with:
+
+- **the code,** to approve that batch
+- **`c`,** to cancel it
+
+lata texts back what it did, or that your reply didn't match anything.
+
+Set both for every client that launches lata with sending on. Otherwise, what a client without them wants to send can be approved only on the Mac.
+
+lata texts you at most 5 times an hour, and reads your reply only while it is running. While this is on, agents can't text your own number or email.
+
+### Allow a recipient
 
 To let agents text someone without asking you:
 

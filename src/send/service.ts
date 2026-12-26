@@ -3,6 +3,7 @@ import { encodeChatId } from "../cursor.ts";
 import { type MessageRow, messageByGuid } from "../db/queries.ts";
 import { LataError } from "../errors.ts";
 import type { ToolContext } from "../tools/messages.ts";
+import { approvalNotice, seal } from "./approval.ts";
 import type { Target } from "./messages-app.ts";
 import type {
   Item,
@@ -20,6 +21,10 @@ export interface SendStatus {
   state: "waiting_for_approval" | "queued" | "sending" | "paused" | "finished";
   /** Why it is waiting or paused. */
   reason?: Waiting | Paused;
+  /** What became of lata's text that asks the user for approval. */
+  approval_text?: "pending" | "sent" | "unconfirmed" | "failed";
+  /** Why it failed, if lata knows. */
+  approval_text_problem?: Paused;
   /** How many texts are in each state. */
   counts: Partial<Record<ItemState, number>>;
   texts: { to: string; state: ItemState; service?: string }[];
@@ -31,6 +36,23 @@ export interface Preview {
   texts: { to: string; text: string | null; state: ItemState }[];
 }
 
+function approvalText({
+  notice,
+}: Request): Pick<SendStatus, "approval_text" | "approval_text_problem"> {
+  if (!notice) return {};
+  const { state, problem } = notice;
+  if (state === "queued" || state === "sending") {
+    return { approval_text: "pending" };
+  }
+  if (state === "failed") {
+    return {
+      approval_text: "failed",
+      ...(problem ? { approval_text_problem: problem } : {}),
+    };
+  }
+  return { approval_text: state === "unconfirmed" ? "unconfirmed" : "sent" };
+}
+
 const publicId = (target: Target) =>
   target.kind === "group" ? encodeChatId(target.guid) : target.handle;
 
@@ -39,13 +61,13 @@ export class SendService {
   readonly #outbox: Outbox;
   readonly #policy: SendPolicy;
   readonly #context: ToolContext;
-  readonly #config: Pick<Config, "sendBatchSize" | "sendPerHour">;
+  readonly #config: Pick<Config, "approval" | "sendBatchSize" | "sendPerHour">;
 
   constructor(options: {
     outbox: Outbox;
     policy: SendPolicy;
     context: ToolContext;
-    config: Pick<Config, "sendBatchSize" | "sendPerHour">;
+    config: Pick<Config, "approval" | "sendBatchSize" | "sendPerHour">;
   }) {
     this.#outbox = options.outbox;
     this.#policy = options.policy;
@@ -56,15 +78,20 @@ export class SendService {
   submit(
     key: string,
     texts: { to: string; text: string }[],
+    replaces?: string,
   ): { id: string; isNew: boolean } {
     const { sendBatchSize, sendPerHour } = this.#config;
     if (texts.length > sendBatchSize) {
       throw new LataError(`A batch can have at most ${sendBatchSize} texts.`);
     }
-    const items = texts.map(({ to, text }) => ({
-      target: this.#policy.target(to),
-      text: checkText(text),
-    }));
+    const items = texts.map(({ to, text: raw }) => {
+      const target = this.#policy.target(to);
+      const text = checkText(raw);
+      this.#policy.checkNotAnswer(target, text);
+      // Before checking whether it is free, so that anyone who joins a group
+      // in between counts as new.
+      return { target, text, members: this.#policy.members(target) };
+    });
     const recipients = new Set(items.map(({ target }) => publicId(target)));
     if (recipients.size < items.length) {
       throw new LataError("The batch has the same recipient more than once.");
@@ -74,6 +101,7 @@ export class SendService {
       items,
       isFree: items.every(({ target }) => this.#policy.isFree(target)),
       freePerHour: sendPerHour,
+      replaces,
     });
   }
 
@@ -93,6 +121,7 @@ export class SendService {
       send_id: id,
       state,
       ...(counts.queued && reason ? { reason } : {}),
+      ...(state === "waiting_for_approval" ? approvalText(request) : {}),
       counts,
       texts: request.items.map(({ target, state, service }) => ({
         to: publicId(target),
@@ -107,7 +136,10 @@ export class SendService {
     const deadline = performance.now() + ms;
     for (;;) {
       const status = this.status(id);
-      const isMoving = status.state === "queued" || status.state === "sending";
+      const isMoving =
+        status.state === "queued" ||
+        status.state === "sending" ||
+        status.approval_text === "pending";
       if (!isMoving || performance.now() >= deadline) return status;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
@@ -117,8 +149,8 @@ export class SendService {
     const { items } = this.#outbox.get(id);
     return {
       id,
-      texts: items.map(({ target, text, state }) => ({
-        to: this.#policy.describe(target),
+      texts: items.map(({ target, text, state, members }) => ({
+        to: this.#policy.describe(target, members),
         text,
         state,
       })),
@@ -127,6 +159,34 @@ export class SendService {
 
   open(): SendStatus[] {
     return this.#outbox.open().map(({ id }) => this.status(id));
+  }
+
+  /**
+   * Texts the user a link to what is waiting, if they have set that up. They
+   * can always approve on the Mac instead. Returns false if lata has texted the
+   * user too often.
+   */
+  askByText(id: string): boolean {
+    const { approval } = this.#config;
+    if (!approval) return true;
+    const { host, notify, page } = approval;
+    const texts = this.preview(id).texts.map(({ to, text }) => ({ to, text }));
+    const expires_at = new Date(this.#outbox.get(id).expiresAt).toISOString();
+    return this.#outbox.ask(id, notify, (code, isReplacement) => {
+      const sealed = seal({ code, expires_at, texts });
+      const count = texts.length;
+      return {
+        sealed,
+        text: approvalNotice({
+          page,
+          host,
+          count,
+          code,
+          sealed,
+          isReplacement,
+        }),
+      };
+    });
   }
 
   approve(id: string): void {

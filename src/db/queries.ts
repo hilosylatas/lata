@@ -151,6 +151,39 @@ export function messageByGuid(
   return row ? toMessage(row) : null;
 }
 
+/**
+ * What the user wrote in one chat since a row, in arrival order. Never what
+ * others wrote: a sender can be faked, but not this.
+ */
+export function ownMessagesInChat(
+  db: DatabaseSync,
+  chatRowId: number,
+  after: number,
+  limit: number,
+): MessageRow[] {
+  const statement = db.prepare(
+    `SELECT ${MESSAGE_COLUMNS}, j.chat_id AS chatRowId
+     FROM chat_message_join j
+     JOIN message m ON m.ROWID = j.message_id
+     LEFT JOIN handle h ON h.ROWID = m.handle_id
+     WHERE j.chat_id = ? AND j.message_id > ? AND m.is_from_me = 1
+     ORDER BY j.message_id LIMIT ?`,
+  );
+  statement.setReadBigInts(true);
+  return statement.all(chatRowId, after, limit).map(toMessage);
+}
+
+/** Every address that messages reached the user at, or were sent from. */
+export function ownAddresses(db: DatabaseSync): string[] {
+  return db
+    .prepare(
+      `SELECT DISTINCT destination_caller_id AS id FROM message
+       WHERE destination_caller_id <> ''`,
+    )
+    .all()
+    .map(({ id }) => id as string);
+}
+
 /** Returns null if the message is not in this chat, even if it is in another. */
 export function messageInChat(
   db: DatabaseSync,

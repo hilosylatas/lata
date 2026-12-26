@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import type { DatabaseSync } from "node:sqlite";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { z } from "zod";
 import { encodeChatId, encodeCursor } from "../src/cursor.ts";
 import { hasMessageSince } from "../src/db/queries.ts";
 import { msToAppleTime } from "../src/decode/timestamp.ts";
+import { approvalNotice, seal } from "../src/send/approval.ts";
+import { Outbox } from "../src/send/outbox.ts";
 import type { ConversationResult } from "../src/tools/get-conversation.ts";
 import type { ListMessagesResult } from "../src/tools/list-messages-since.ts";
 import { Fixture } from "./fixtures/build-db.ts";
@@ -307,4 +312,116 @@ test("stops on endless input, and when hilo goes away", async (t) => {
   await once(abandoned.stderr, "data");
   abandoned.stdin.end();
   assert.deepEqual(await once(abandoned, "exit"), [0, null]);
+});
+
+const CONTENT = { code: "123456", expires_at: "", texts: [] };
+
+test("hands out only encrypted approvals, by exact id, and never as a tool", async (t) => {
+  const { fixture, client, raw, log } = await start(t);
+  const outbox = new Outbox(fixture.outboxPath);
+  t.after(() => outbox.close());
+  const { id } = outbox.add({
+    key: "a",
+    items: [
+      { target: { kind: "person", handle: STRANGER }, text: "MARKER-text" },
+    ],
+    isFree: false,
+    freePerHour: 10,
+  });
+  const sealed = seal(CONTENT);
+  outbox.ask(id, ANA, () => ({ text: "MARKER-notice", sealed }));
+
+  const answer = z.object({ sealed: z.string().nullable() }).strict();
+  const get = (sealedId: string) =>
+    client.request(
+      { method: "approval/get", params: { id: sealedId } },
+      answer,
+    );
+  assert.deepEqual(await get(sealed.id), {
+    sealed: Buffer.from(sealed.sealed).toString("base64"),
+  });
+  assert.deepEqual(await get("A".repeat(43)), { sealed: null });
+  for (const bad of [id, "", "%", `${sealed.id}A`]) {
+    await assert.rejects(get(bad));
+  }
+  const tool = await raw("approval/get", { id: sealed.id });
+  assert.ok(tool.isError);
+  outbox.approve(id);
+  assert.deepEqual(await get(sealed.id), { sealed: null });
+  assert.ok(!log().includes(sealed.id));
+  assert.doesNotMatch(log(), /MARKER/);
+});
+
+test("limits lookups of approvals, without using up the agents' calls", async (t) => {
+  const { fixture, client, list, log } = await start(t, {
+    LATA_REMOTE_CALLS_PER_HOUR: "1",
+  });
+  const answer = z.object({
+    sealed: z.string().nullable(),
+    try_again: z.boolean().optional(),
+  });
+  const get = (id: string) =>
+    client.request({ method: "approval/get", params: { id } }, answer);
+  const missing = "A".repeat(43);
+  assert.deepEqual(await get(missing), { sealed: null });
+  // Only reading, it doesn't wait for a lata that is changing the outbox.
+  const busy = new DatabaseSync(fixture.outboxPath);
+  t.after(() => busy.close());
+  busy.exec("BEGIN IMMEDIATE");
+  const began = performance.now();
+  await get(missing);
+  assert.ok(performance.now() - began < 2000);
+  busy.exec("ROLLBACK");
+  // Ones with a bad id count too.
+  for (let i = 0; i < 18; i++) await assert.rejects(get("bad"));
+  for (let i = 0; i < 5; i++) {
+    assert.deepEqual(await get(missing), { sealed: null, try_again: true });
+  }
+  await list();
+  const lines = log().match(/approval\/get.*/g);
+  assert.deepEqual(lines, ["approval/get: 1 not found"]);
+});
+
+test("an outbox that can't be read doesn't look like a missing approval", async (t) => {
+  const { fixture, client, log } = await start(t);
+  mkdirSync(dirname(fixture.outboxPath), { recursive: true });
+  writeFileSync(fixture.outboxPath, "not a database ".repeat(100));
+  const result = await client.request(
+    { method: "approval/get", params: { id: "A".repeat(43) } },
+    z.object({ sealed: z.null(), try_again: z.boolean().optional() }),
+  );
+  assert.deepEqual(result, { sealed: null, try_again: true });
+  assert.match(log(), /approval\/get: 1 failed/);
+});
+
+test("agents never see the link for approving, or its key", async (t) => {
+  const { fixture, ana, list, history } = await start(t);
+  const { next_cursor: cursor } = await list();
+  const sealed = seal(CONTENT);
+  const text = approvalNotice({
+    page: "https://page.example.com/",
+    host: "mac.example.com",
+    count: 2,
+    code: "123456",
+    sealed,
+    isReplacement: false,
+  });
+  // Messages stores what the user sends to themselves twice.
+  const sent = fixture.message({
+    text,
+    ...ana,
+    columns: { is_from_me: 1, is_sent: 1 },
+  });
+  fixture.message({ text, ...ana });
+  fixture.message({ text: "after", ...ana });
+  fixture.reaction({ ...ana, to: sent });
+  const page = await list({ cursor });
+  const chat = await history({ chat: chatId(ANA) });
+  for (const result of [page, chat]) {
+    assert.ok(!JSON.stringify(result).includes(sealed.key));
+    assert.ok(!JSON.stringify(result).includes(sealed.id));
+    assert.deepEqual(texts(result), ["after", null]);
+    assert.equal(result.messages[1]?.reaction?.to_text, null);
+    assert.equal(result.omitted, 2);
+  }
 });

@@ -16,7 +16,7 @@ const CHAT_SCHEMA = `
     item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0,
     associated_message_guid TEXT, associated_message_emoji TEXT,
     balloon_bundle_id TEXT, cache_has_attachments INTEGER DEFAULT 0,
-    group_title TEXT);
+    group_title TEXT, destination_caller_id TEXT);
   CREATE TABLE handle (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT);
   CREATE TABLE chat (
     ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT UNIQUE NOT NULL,
