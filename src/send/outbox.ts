@@ -13,6 +13,8 @@ const DAY_MS = 24 * HOUR_MS;
 const EXPIRES_MS = DAY_MS;
 /** How long results are kept, and a request_id is remembered. */
 const KEEP_MS = 30 * DAY_MS;
+/** How long after that the app can still find out what became of a text. */
+const FOLLOW_MS = 7 * DAY_MS;
 /** The process sending a text checks in far more often than this. */
 const STALE_MS = 60_000;
 
@@ -97,6 +99,16 @@ export interface Item {
   guid: string | null;
   /** The last message before it was sent. Null if it never got that far. */
   baseline: number | null;
+}
+
+/** A text that the app follows. */
+export interface FollowedText extends Pick<Item, "guid" | "state"> {
+  /**
+   * Set if the process sending it hasn't checked in for a while. If that has
+   * stopped, this is the state it is really in. After the Mac was asleep, it may
+   * only not have had the time yet.
+   */
+  stale: { id: number; touchedAt: number; state: ItemState } | null;
 }
 
 export interface Request {
@@ -484,6 +496,63 @@ export class Outbox {
   }
 
   /**
+   * The texts of an approved request, for the phone that was asked. Null before
+   * it is approved, and long after. It only reads, like `sealed`.
+   */
+  followed(sealedId: string): {
+    resultKey: string;
+    phone: string;
+    isPaused: boolean;
+    texts: FollowedText[];
+  } | null {
+    const db = this.#open();
+    const row = db
+      .prepare(
+        `SELECT result_key, phone, request_id, paused, r.expires_at
+         FROM push JOIN request r ON r.id = request_id
+         WHERE sealed_id = ? AND result_key IS NOT NULL
+           AND r.approved = 1 AND r.expires_at > ?`,
+      )
+      .get(sealedId, this.#now() - FOLLOW_MS);
+    if (!row) return null;
+    const isExpired = Number(row.expires_at) <= this.#now();
+    const texts = db
+      .prepare(
+        "SELECT id, guid, state, baseline, touched_at FROM item WHERE request_id = ?",
+      )
+      .all(row.request_id as string)
+      .map((item) => {
+        // Only a lata that sends corrects these, and none may be running. This
+        // is what `recover` and `#expire` would do.
+        const current = (state: ItemState) =>
+          state === "queued" && isExpired ? "expired" : state;
+        const state = item.state as ItemState;
+        const touchedAt = Number(item.touched_at);
+        const isStale =
+          state === "sending" && touchedAt < this.#now() - STALE_MS;
+        return {
+          guid: item.guid as string | null,
+          state: current(state),
+          stale: isStale
+            ? {
+                id: Number(item.id),
+                touchedAt,
+                state: current(
+                  item.baseline === null ? "queued" : "unconfirmed",
+                ),
+              }
+            : null,
+        };
+      });
+    return {
+      resultKey: row.result_key as string,
+      phone: row.phone as string,
+      isPaused: row.paused !== null,
+      texts,
+    };
+  }
+
+  /**
    * Does what the user chose in the app. The caller must have checked that it
    * was the user. Returns how many texts, or null if it isn't waiting any more.
    */
@@ -715,12 +784,19 @@ export class Outbox {
     );
     // The rest of the row still counts toward the hourly limit.
     db.exec(
-      `UPDATE push SET sealed = NULL, cancel_proof = NULL, result_key = NULL
+      `UPDATE push SET sealed = NULL, cancel_proof = NULL
        WHERE sealed IS NOT NULL AND NOT EXISTS (
          SELECT 1 FROM request r JOIN item i ON i.request_id = r.id
          WHERE r.id = push.request_id AND r.waiting IS NOT NULL
            AND i.state = 'queued')`,
     );
+    // The app can follow what was approved, even if the user looks days later.
+    db.prepare(
+      `UPDATE push SET result_key = NULL
+       WHERE result_key IS NOT NULL AND sealed IS NULL AND NOT EXISTS (
+         SELECT 1 FROM request r WHERE r.id = push.request_id
+           AND r.approved = 1 AND r.expires_at > ?)`,
+    ).run(this.#now() - FOLLOW_MS);
     db.prepare(
       `UPDATE item SET state = 'cancelled', text = NULL, settled_at = ?
        WHERE kind = 'notice' AND state = 'queued'
@@ -899,7 +975,7 @@ export class Outbox {
   }
 
   /** Corrects a result that Messages changed later. */
-  correct(item: Item, outcome: Outcome): void {
+  correct(item: Item, outcome: ItemState): void {
     this.#change((db) =>
       db
         .prepare("UPDATE item SET state = ? WHERE id = ? AND guid = ?")

@@ -84,7 +84,7 @@ npm run phone -- pair mac.example.com   # also: status, test, remove
 2. Open lata from the Home Screen, and tap **Paste**.
 3. Turn on notifications, and create a passkey. A test notification follows.
 
-When something needs your approval, your agent asks you on the Mac first, if it can and there are at most 5 texts. If you don't answer within a minute, or it can't ask, the phone gets a notification. Open it, check every recipient and text, then approve with Face ID or cancel.
+When something needs your approval, your agent asks you on the Mac first, if it can and there are at most 5 texts. If you don't answer within a minute, or it can't ask, the phone gets a notification. Open it, check every recipient and text, then approve with Face ID or cancel. The app then shows how many texts were sent, and whether any weren't.
 
 This works for every client that launches lata with sending on, without more settings. lata sends at most 5 notifications an hour. Approved texts go out only while lata is running.
 

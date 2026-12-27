@@ -11,7 +11,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { loadConfig } from "../src/config.ts";
 import { createContext } from "../src/context.ts";
-import { takeAnswer } from "../src/phone/answer.ts";
+import type { ChatDb } from "../src/db/connection.ts";
+import { takeAnswer, tellProgress } from "../src/phone/answer.ts";
 import { newPairing, pairingLink } from "../src/phone/pairing.ts";
 import {
   authorization,
@@ -21,13 +22,16 @@ import {
   sendPush,
 } from "../src/phone/push.ts";
 import { drawQr, qrSquares } from "../src/phone/qr.ts";
+import { StoppedSends } from "../src/phone/stopped.ts";
 import { PhoneStore } from "../src/phone/store.ts";
 import { Recipients } from "../src/recipients.ts";
 import { Outbox } from "../src/send/outbox.ts";
 import { SendPolicy } from "../src/send/policy.ts";
 import { SendService } from "../src/send/service.ts";
+import { currentStates } from "../src/send/verify.ts";
 import { registerSendTools } from "../src/tools/send-tools.ts";
 import {
+  askProgress,
   batchProof,
   cancel,
   fakePhone,
@@ -61,6 +65,7 @@ function setUp(t: TestContext, env: Record<string, string> = {}) {
   let clock = 0;
   const outbox = new Outbox(config.outboxPath, () => Date.now() + clock);
   const phones = new PhoneStore(config.phonePath);
+  const stopped = new StoppedSends();
   /** What the fake push service was given, and how it responds, in turn. */
   const pushes: Message[] = [];
   const results: PushResult[] = [];
@@ -98,6 +103,12 @@ function setUp(t: TestContext, env: Record<string, string> = {}) {
     ask,
     answer: (id: string, text: string) =>
       takeAnswer({ outbox, phones }, id, text),
+    tell: (id: string, text: string) =>
+      tellProgress(
+        { outbox, phones, chatDb: context.chatDb, stopped },
+        id,
+        text,
+      ),
     pass: (ms: number) => {
       clock += ms;
     },
@@ -430,6 +441,224 @@ test("the Mac keeps asking if the phone can't be reached", async (t) => {
   assert.equal(service.canAskOnPhone(), true);
 });
 
+test("tells the app how sending goes, once it is approved", async (t) => {
+  const { phones, service, outbox, answer, tell, pushes, pass } = setUp(t);
+  const phone = pairedPhone(phones);
+  const texts = ["1", "2", "3", "4", "5"].map((digit) => ({
+    to: `+1555010000${digit}`,
+    text: "MARKER",
+  }));
+  const { id } = service.submit("batch", texts);
+  await service.askOnPhone(id);
+  const push = pushes.at(-1) as Message;
+  const ask = () => tell(push.id, askProgress(push.key));
+  // Nothing to tell while it waits.
+  assert.deepEqual(ask(), { result: "gone" });
+  answer(push.id, phone.approve(push.id));
+
+  const counts = { sent: 0, failed: 0, unclear: 0, waiting: 5 };
+  const nonce = "n".repeat(22);
+  const reply = (progress: object) => ({
+    result: "progress",
+    progress,
+    proof: batchProof(
+      push.key,
+      ["progress", nonce, ...Object.values(progress)].join(" "),
+    ),
+  });
+  assert.deepEqual(ask(), reply({ ...counts, is_paused: false }));
+  for (const [outcome, name] of [
+    ["delivered", "sent"],
+    ["sent", "sent"],
+    ["failed", "failed"],
+    ["unconfirmed", "unclear"],
+  ] as const) {
+    const item = outbox.claim("me", 0, 10);
+    assert.ok(item);
+    outbox.begin(item, "me", 0, 0);
+    const result = { outcome, service: null, guid: null };
+    outbox.settle(item, "me", result, 10);
+    counts[name] += 1;
+    counts.waiting -= 1;
+    assert.deepEqual(ask(), reply({ ...counts, is_paused: false }));
+  }
+  service.pause(id);
+  assert.deepEqual(ask(), reply({ ...counts, is_paused: true }));
+  service.cancel(id);
+  const last = { ...counts, failed: 2, waiting: 0, is_paused: false };
+  assert.deepEqual(ask(), reply(last));
+  assert.ok(!JSON.stringify(ask()).includes("MARKER"));
+
+  // hilo knows the ID, but not the key.
+  assert.deepEqual(tell(push.id, askProgress(push.id)), {
+    result: "refused",
+  });
+  // The user may look days later. After that, or once the phone is removed,
+  // there is nothing to follow.
+  pass(5 * 24 * HOUR_MS);
+  assert.deepEqual(ask(), reply(last));
+  pass(4 * 24 * HOUR_MS);
+  assert.deepEqual(ask(), { result: "gone" });
+  pass(-9 * 24 * HOUR_MS);
+  assert.equal(ask().result, "progress");
+  phones.remove();
+  assert.deepEqual(ask(), { result: "gone" });
+});
+
+/** The counts that the app is told, for a batch of this many. */
+async function followedBatch(t: TestContext, count: number) {
+  const app = setUp(t);
+  const phone = pairedPhone(app.phones);
+  const texts = Array.from({ length: count }, (_, index) => ({
+    to: `+1555010000${index}`,
+    text: "hola",
+  }));
+  const { id } = app.service.submit("batch", texts);
+  await app.service.askOnPhone(id);
+  const push = app.pushes.at(-1) as Message;
+  app.answer(push.id, phone.approve(push.id));
+  const progress = () => {
+    const reply = app.tell(push.id, askProgress(push.key));
+    assert.ok(reply.result === "progress");
+    return reply.progress;
+  };
+  /** Hands the next text to Messages, without a result yet. */
+  const send = () => {
+    const item = app.outbox.claim("me", 0, 10);
+    assert.ok(item);
+    app.outbox.begin(item, "me", 0, 0);
+    return item;
+  };
+  return { ...app, id, progress, send };
+}
+
+for (const stop of ["cancel", "pause"] as const) {
+  test(`a ${stop} while the last text is being sent isn't a pause`, async (t) => {
+    const { id, service, progress, send } = await followedBatch(t, 2);
+    send();
+    if (stop === "pause") send();
+    service[stop](id);
+    const { waiting, failed, is_paused } = progress();
+    assert.equal(is_paused, false);
+    assert.equal(waiting + failed, 2);
+    assert.equal(waiting, stop === "pause" ? 2 : 1);
+  });
+}
+
+test("a pause with more to send is one, also while one is being sent", async (t) => {
+  const { id, service, progress, send } = await followedBatch(t, 2);
+  send();
+  service.pause(id);
+  assert.equal(progress().is_paused, true);
+});
+
+test("tells the app what Messages changed later", async (t) => {
+  const { fixture, outbox, progress, send } = await followedBatch(t, 3);
+  const chat = fixture.chat({ identifier: ANA, members: [] });
+  const settle = (outcome: "sent" | "unconfirmed", columns: object) => {
+    const row = fixture.message({
+      text: "hola",
+      chat,
+      columns: { is_from_me: 1, ...columns },
+    });
+    const guid = fixture.db
+      .prepare("SELECT guid FROM message WHERE ROWID = ?")
+      .get(row)?.guid as string;
+    outbox.settle(send(), "me", { outcome, service: null, guid }, 10);
+    return row;
+  };
+  const change = (row: number, column: string) =>
+    fixture.db
+      .prepare(`UPDATE message SET ${column} = 1 WHERE ROWID = ?`)
+      .run(row);
+  const first = settle("sent", { is_sent: 1 });
+  const second = settle("unconfirmed", {});
+  assert.deepEqual([progress().sent, progress().unclear], [1, 1]);
+  change(first, "error");
+  change(second, "is_delivered");
+  assert.deepEqual([progress().sent, progress().unclear], [1, 1]);
+  change(first, "is_delivered");
+  assert.deepEqual([progress().sent, progress().unclear], [2, 0]);
+});
+
+test("a text whose lata stopped doesn't look like it is still going", async (t) => {
+  const { outbox, progress, pass } = await followedBatch(t, 3);
+  // One was handed to Messages, and one never got that far.
+  const asked = outbox.claim("me", 0, 10);
+  assert.ok(asked);
+  outbox.begin(asked, "me", 0, 0);
+  assert.ok(outbox.claim("me", 0, 10));
+  assert.deepEqual([progress().waiting, progress().unclear], [3, 0]);
+  pass(2 * MINUTE_MS);
+  // The Mac may have been asleep, so the first few times it isn't certain.
+  for (let i = 0; i < 5; i++) assert.equal(progress().waiting, 3);
+  assert.deepEqual([progress().waiting, progress().unclear], [2, 1]);
+  pass(25 * HOUR_MS);
+  const { waiting, unclear, failed } = progress();
+  assert.deepEqual([waiting, unclear, failed], [0, 1, 2]);
+});
+
+test("a text still being sent after the Mac was asleep isn't given up on", async (t) => {
+  const { outbox, progress, pass, send } = await followedBatch(t, 1);
+  const item = send();
+  for (let i = 0; i < 3; i++) {
+    pass(HOUR_MS);
+    for (let j = 0; j < 4; j++) assert.equal(progress().waiting, 1);
+    // The process that sends it wakes up too.
+    outbox.touch(item, "me");
+    assert.equal(progress().waiting, 1);
+  }
+  outbox.settle(
+    item,
+    "me",
+    { outcome: "delivered", service: null, guid: null },
+    3,
+  );
+  assert.deepEqual([progress().waiting, progress().sent], [0, 1]);
+});
+
+test("reads Messages once for a whole batch, and does without it", () => {
+  const texts = ["a", "b", "c"].map((guid) => ({
+    guid,
+    state: "sent" as const,
+  }));
+  let reads = 0;
+  const locked = {
+    read: () => {
+      reads += 1;
+      throw new Error("locked");
+    },
+  } as unknown as ChatDb;
+  assert.deepEqual(currentStates(locked, texts), ["sent", "sent", "sent"]);
+  assert.equal(reads, 1);
+  // Nothing about these can change.
+  currentStates(locked, [
+    { guid: "a", state: "delivered" },
+    { guid: null, state: "queued" },
+  ]);
+  assert.equal(reads, 1);
+});
+
+test("texts that expired unsent count as failed, even if no lata ran", async (t) => {
+  const { progress, pass } = await followedBatch(t, 2);
+  pass(25 * HOUR_MS);
+  const { failed, waiting } = progress();
+  assert.deepEqual([failed, waiting], [2, 0]);
+});
+
+test("a cancelled or replaced batch has no progress", async (t) => {
+  const { phones, ask, answer, tell } = setUp(t);
+  pairedPhone(phones);
+  const first = await ask("one");
+  const second = await ask("two", first.id);
+  answer(second.push.id, cancel(second.push.key));
+  for (const { push } of [first, second]) {
+    assert.deepEqual(tell(push.id, askProgress(push.key)), {
+      result: "gone",
+    });
+  }
+});
+
 test("a notification is always later than the one before", async (t) => {
   const { phones, ask, pass, pushes } = setUp(t);
   pairedPhone(phones);
@@ -599,6 +828,19 @@ test("hilo carries answers, with a limit of their own", async (t) => {
       z.looseObject({}),
     );
   }
+  // Nor can the app itself, by asking how an earlier batch is going.
+  const askAbout = (batch: string) =>
+    client.request(
+      {
+        method: "approval/progress",
+        params: { id: batch, question: askProgress(push.key) },
+      },
+      schema,
+    );
+  for (let i = 0; i < 30; i++) {
+    assert.equal((await askAbout("A".repeat(43))).result, "gone");
+  }
+  assert.equal((await askAbout("A".repeat(43))).result, "try_again");
   assert.deepEqual(await send(push.id, phone.approve("A".repeat(43))), {
     result: "refused",
   });
@@ -614,6 +856,7 @@ test("hilo carries answers, with a limit of their own", async (t) => {
   }
   assert.equal((await send(push.id, "{}")).result, "try_again");
   assert.match(log, /approval\/answer: 1 refused/);
+  assert.match(log, /approval\/progress: 1 gone/);
   assert.equal(log.match(/approval\/answer/g)?.length, 1);
   assert.ok(!log.includes("MARKER") && !log.includes(push.id));
 });

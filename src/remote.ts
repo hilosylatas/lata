@@ -11,7 +11,8 @@ import { z } from "zod";
 import { loadConfig } from "./config.ts";
 import { createContext } from "./context.ts";
 import { LataError } from "./errors.ts";
-import { takeAnswer } from "./phone/answer.ts";
+import { takeAnswer, tellProgress } from "./phone/answer.ts";
+import { StoppedSends } from "./phone/stopped.ts";
 import { PhoneStore } from "./phone/store.ts";
 import { Outbox } from "./send/outbox.ts";
 import {
@@ -26,6 +27,8 @@ const HOUR_MS = 60 * MINUTE_MS;
 const LOOKUPS_PER_MINUTE = 20;
 /** The user needs one for each batch, and one to pair a phone. */
 const ANSWERS_PER_MINUTE = 10;
+/** The app asks every 4 seconds while it shows how sending goes. */
+const PROGRESS_PER_MINUTE = 30;
 /** An answer is a few keys and signatures. */
 const MAX_ANSWER_LENGTH = 16 * 1024;
 /** Far more than any real request needs. */
@@ -134,6 +137,10 @@ const lookups = new PublicMethod("approval/get", LOOKUPS_PER_MINUTE, {
 const answers = new PublicMethod("approval/answer", ANSWERS_PER_MINUTE, {
   result: "try_again",
 });
+/** Apart from answers, because the app asks all the time. */
+const progress = new PublicMethod("approval/progress", PROGRESS_PER_MINUTE, {
+  result: "try_again",
+});
 
 const inputs = new Map<unknown, z.ZodType>(
   Object.entries(READ_INPUTS).map(([name, shape]) => [name, z.object(shape)]),
@@ -212,6 +219,28 @@ server.server.setRequestHandler(
   },
 );
 
+const stopped = new StoppedSends();
+server.server.setRequestHandler(
+  z.object({
+    method: z.literal("approval/progress"),
+    params: z.object({
+      id: approvalId,
+      question: z.string().max(MAX_ANSWER_LENGTH),
+    }),
+  }),
+  ({ params }) => {
+    try {
+      const sources = { outbox, phones, chatDb: context.chatDb, stopped };
+      const reply = tellProgress(sources, params.id, params.question);
+      progress.log(reply.result);
+      return { ...reply };
+    } catch (error) {
+      progress.log(`failed (${(error as Error).name})`);
+      return progress.tryAgain;
+    }
+  },
+);
+
 server.server.onclose = () => fail("closed, because of unreadable input.");
 // hilo has stopped.
 process.stdin.once("end", () => process.exit());
@@ -229,7 +258,7 @@ transport.onmessage = (message: JSONRPCMessage) => {
   if (!("method" in message)) return;
   // Otherwise a call could be cancelled before it is logged.
   if (message.method === "notifications/cancelled") return;
-  for (const method of [lookups, answers]) {
+  for (const method of [lookups, answers, progress]) {
     if (message.method !== method.name || !("id" in message)) continue;
     if (method.count()) continue;
     const { id } = message;
