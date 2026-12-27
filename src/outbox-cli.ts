@@ -6,6 +6,7 @@ import { createInterface } from "node:readline/promises";
 import { loadConfig } from "./config.ts";
 import { createContext } from "./context.ts";
 import { LataError } from "./errors.ts";
+import { alsoAllowsNote } from "./send/approval.ts";
 import { createSends } from "./send/create.ts";
 import { formatPreview } from "./send/service.ts";
 
@@ -21,6 +22,8 @@ function show(id: string): void {
   console.log(
     `${formatPreview(preview)}\n\n${length} text${length === 1 ? "" : "s"}`,
   );
+  const { also_allows } = preview;
+  if (also_allows !== null) console.log(alsoAllowsNote(also_allows));
 }
 
 async function approve(id: string): Promise<void> {

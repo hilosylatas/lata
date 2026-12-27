@@ -480,6 +480,7 @@ test("agents never see the link for approving, or its key", async (t) => {
     code: "123456",
     sealed,
     isReplacement: false,
+    alsoAllows: null,
   });
   // Messages stores what the user sends to themselves twice.
   const sent = fixture.message({

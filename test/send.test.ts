@@ -324,6 +324,222 @@ test("holds texts over the hourly limit for approval", (t) => {
   assert.equal(service.status(one(ANA)).state, "queued");
 });
 
+test("approving at the hourly limit starts a new count", (t) => {
+  const { recipients, one, service, config, pass } = setUp(t, {
+    LATA_SEND_PER_HOUR: "2",
+  });
+  recipients.allow(ANA);
+  // Another client with a higher limit, and one with a lower.
+  const other = new Outbox(config.outboxPath);
+  t.after(() => other.close());
+  let keys = 0;
+  const add = (freePerHour: number) => {
+    keys += 1;
+    const target = { kind: "person", handle: ANA } as const;
+    const items = [{ target, text: "hi" }];
+    return other.add({
+      key: `other-${keys}`,
+      items,
+      isFree: true,
+      freePerHour,
+    }).id;
+  };
+  const isFree = (id: string) => service.status(id).state === "queued";
+
+  assert.ok(isFree(one(ANA)));
+  assert.ok(isFree(one(ANA)));
+  for (let round = 0; round < 3; round++) {
+    const waiting = one(ANA);
+    assert.equal(service.status(waiting).reason, "hourly_limit");
+    assert.equal(service.preview(waiting).also_allows, 2);
+    service.approve(waiting);
+    assert.equal(service.preview(waiting).also_allows, null);
+    // Approving twice doesn't start another count.
+    assert.throws(() => service.approve(waiting), /Nothing with that send_id/);
+    // The new count is shared, and nobody may send more than the user was told.
+    assert.ok(isFree(one(ANA)));
+    assert.ok(isFree(add(50)));
+    const over = add(50);
+    assert.ok(!isFree(over));
+    // The number is that of the client that asks.
+    assert.equal(service.preview(over).also_allows, 50);
+    service.cancel(over);
+  }
+  service.approve(one(ANA));
+  assert.ok(isFree(add(1)));
+  assert.ok(!isFree(add(1)));
+  service.stop();
+  // After an hour, each client has its own limit again.
+  pass(61 * 60 * 1000);
+  assert.ok(isFree(one(ANA)));
+});
+
+test("only approving at the hourly limit allows more", (t) => {
+  const { recipients, one, held, service, pass } = setUp(t, {
+    LATA_SEND_PER_HOUR: "1",
+  });
+  recipients.allow(ANA);
+  assert.equal(service.status(one(ANA)).state, "queued");
+  // Someone new needs approval anyway, so the user isn't told about more.
+  const stranger = one(STRANGER);
+  assert.equal(service.preview(stranger).also_allows, null);
+  service.approve(stranger);
+  assert.equal(held(one(ANA)), "hourly_limit");
+  // That one was cancelled. This one is replaced.
+  const replaced = one(ANA);
+  const last = one(ANA, "instead", undefined, replaced);
+  assert.equal(service.preview(replaced).also_allows, null);
+  assert.equal(service.status(last).reason, "hourly_limit");
+  pass(DAY_MS + 1000);
+  assert.throws(() => service.approve(last), /Nothing with that send_id/);
+  assert.equal(service.preview(last).also_allows, null);
+  assert.equal(service.status(one(ANA)).state, "queued");
+  assert.equal(held(one(ANA)), "hourly_limit");
+});
+
+test("stopping, or cancelling what allowed more, ends that", (t) => {
+  const { recipients, one, held, service, submit } = setUp(t, {
+    LATA_SEND_PER_HOUR: "1",
+  });
+  recipients.allow(ANA);
+  one(ANA);
+  const first = one(ANA);
+  service.approve(first);
+  service.cancel(first);
+  assert.equal(held(one(ANA)), "hourly_limit");
+  // Cancelling something else changes nothing.
+  const second = one(ANA);
+  service.approve(second);
+  const other = submit(batch(2));
+  service.approve(other);
+  service.cancel(other);
+  service.cancel(first);
+  assert.equal(service.status(one(ANA)).state, "queued");
+  // An earlier approval doesn't end a later one.
+  const third = one(ANA);
+  service.approve(third);
+  service.cancel(second);
+  assert.equal(service.status(one(ANA)).state, "queued");
+});
+
+test("taking an approval back doesn't lift another client's limit", (t) => {
+  for (const isStop of [false, true]) {
+    const { recipients, one, service, outbox, pass } = setUp(t, {
+      LATA_SEND_PER_HOUR: "2",
+    });
+    recipients.allow(ANA);
+    let keys = 0;
+    const addOther = () => {
+      keys += 1;
+      const { id } = outbox.add({
+        key: `other-${keys}`,
+        items: [{ target: { kind: "person", handle: ANA }, text: "hi" }],
+        isFree: true,
+        freePerHour: 50,
+      });
+      const { state } = service.status(id);
+      if (state === "waiting_for_approval") service.cancel(id);
+      return state;
+    };
+    // Already with Messages, so that stopping doesn't cancel them.
+    for (const text of ["one", "two"]) {
+      one(ANA, text);
+      assert.ok(outbox.claim("test", 0, 1));
+    }
+    const id = one(ANA, "three");
+    service.approve(id);
+    if (isStop) service.stop();
+    else service.cancel(id);
+    assert.equal(addOther(), "waiting_for_approval");
+    pass(61 * 60 * 1000);
+    assert.equal(addOther(), "queued");
+  }
+});
+
+test("after stopping, texts that went out count again", async (t) => {
+  const { recipients, one, held, service, work } = setUp(t, {
+    LATA_SEND_PER_HOUR: "1",
+  });
+  recipients.allow(ANA);
+  work();
+  await service.wait(one(ANA, "first"), 2000);
+  const id = one(ANA, "second");
+  service.approve(id);
+  await service.wait(id, 2000);
+  service.stop();
+  assert.equal(held(one(ANA, "third")), "hourly_limit");
+});
+
+test("the last approval counts, even if an earlier one is dated later", (t) => {
+  const { recipients, one, service, outbox, pass } = setUp(t, {
+    LATA_SEND_PER_HOUR: "1",
+  });
+  recipients.allow(ANA);
+  const add = (key: string, freePerHour: number) =>
+    outbox.add({
+      key,
+      items: [{ target: { kind: "person", handle: ANA }, text: key }],
+      isFree: true,
+      freePerHour,
+    }).id;
+  for (let i = 0; i < 3; i++) add(`free-${i}`, 3);
+  service.approve(add("high", 3));
+  pass(-3 * 60 * 60 * 1000);
+  one(ANA);
+  const low = one(ANA);
+  assert.equal(service.status(low).reason, "hourly_limit");
+  service.approve(low);
+  assert.equal(service.status(add("a", 50)).state, "queued");
+  assert.equal(service.status(add("b", 50)).state, "waiting_for_approval");
+});
+
+test("the command on the Mac shows the limit of the client that asked", (t) => {
+  const { recipients, one, service, fixture } = setUp(t, {
+    LATA_SEND_PER_HOUR: "2",
+  });
+  recipients.allow(ANA);
+  one(ANA);
+  one(ANA);
+  const show = (id: string) =>
+    spawnSync(process.execPath, ["src/outbox-cli.ts", "show", id], {
+      env: { ...process.env, ...fixture.env, LATA_SEND_PER_HOUR: "7" },
+      encoding: "utf8",
+    }).stdout;
+  const waiting = one(ANA);
+  assert.match(show(waiting), /1 text\nApproving this also allows 2 more /);
+  service.approve(waiting);
+  assert.doesNotMatch(show(waiting), /also allows/);
+});
+
+test("setting the clock back doesn't lift the hourly limit", (t) => {
+  const { recipients, one, held, service, pass } = setUp(t, {
+    LATA_SEND_PER_HOUR: "1",
+  });
+  recipients.allow(ANA);
+  one(ANA);
+  service.approve(one(ANA));
+  pass(-3 * 60 * 60 * 1000);
+  assert.equal(service.status(one(ANA)).state, "queued");
+  assert.equal(held(one(ANA)), "hourly_limit");
+});
+
+test("what waited in an earlier version's outbox allows only itself", (t) => {
+  const { recipients, one, held, service, config, outbox } = setUp(t, {
+    LATA_SEND_PER_HOUR: "1",
+  });
+  recipients.allow(ANA);
+  one(ANA);
+  const waiting = one(ANA);
+  outbox.close();
+  const db = new DatabaseSync(config.outboxPath);
+  db.exec("DROP TABLE allowance; DROP TABLE uncounted");
+  db.close();
+  assert.equal(service.status(waiting).reason, "hourly_limit");
+  assert.equal(service.preview(waiting).also_allows, null);
+  service.approve(waiting);
+  assert.equal(held(one(ANA)), "hourly_limit");
+});
+
 test("repeating a request_id never sends twice", async (t) => {
   const { recipients, one, service, work, requests } = setUp(t);
   recipients.allow(ANA);
@@ -1133,11 +1349,11 @@ const PHONE = {
   LATA_APPROVAL_PAGE: "https://page.example.com/",
 };
 const NOTICE =
-  /^lata: an agent wants to send (a text|\d+ texts)\.(?: This replaces the last request\.)? Reply (\d{6}) to approve, or c to cancel\.\nhttps:\/\/page\.example\.com\/#1\/mac\.example\.com\/([\w-]{43})\/([\w-]{43})$/;
+  /^lata: an agent wants to send (a text|\d+ texts)\.(?: This replaces the last request\.)?(?: Approving this also allows \d+ more texts? without asking\.)? Reply (\d{6}) to approve, or c to cancel\.\nhttps:\/\/page\.example\.com\/#1\/mac\.example\.com\/([\w-]{43})\/([\w-]{43})$/;
 
 /** Like setUp, with a user who can be asked by text. */
-function setUpPhone(t: TestContext) {
-  const all = setUp(t, PHONE);
+function setUpPhone(t: TestContext, env: Record<string, string> = {}) {
+  const all = setUp(t, { ...PHONE, ...env });
   const { fixture, requests, service } = all;
   const me = fixture.handle(ME);
   const chat = fixture.chat({ identifier: ME, members: [me] });
@@ -1716,6 +1932,39 @@ test("two processes seeing the same reply send each text once", async (t) => {
   assert.deepEqual(service.status(id).counts, { delivered: 5 });
   // One that asks, five texts, and one answer.
   assert.equal(requests.length, 7);
+});
+
+test("a reply at the hourly limit starts one new count, as the text says", async (t) => {
+  const all = setUpPhone(t, { LATA_SEND_PER_HOUR: "1" });
+  const { recipients, config, service, outbox, requests } = all;
+  const { one, held, work, ask, reply } = all;
+  recipients.allow(ANA);
+  const other = new Outbox(config.outboxPath);
+  t.after(() => other.close());
+  work();
+  work(undefined, other);
+  await service.wait(one(ANA, "first"), 2000);
+  const id = one(ANA, "second");
+  const { code, id: sealedId, key } = await ask(id);
+  const note = "Approving this also allows 1 more text without asking. Reply";
+  assert.ok(requests.at(-1)?.text.includes(note));
+  const sealed = outbox.sealed(sealedId);
+  assert.ok(sealed);
+  assert.equal((await unseal(sealed, key)).also_allows, 1);
+  reply(code);
+  while (service.status(id).state !== "finished") await setImmediate();
+  const free = one(ANA, "third");
+  assert.notEqual(service.status(free).state, "waiting_for_approval");
+  await aWhile();
+  assert.equal(held(one(ANA, "fourth")), "hourly_limit");
+
+  // Nothing is said if approving allows only what the user sees.
+  const stranger = one(STRANGER);
+  const plain = await ask(stranger);
+  assert.doesNotMatch(requests.at(-1)?.text ?? "", /also allows/);
+  const content = outbox.sealed(plain.id);
+  assert.ok(content);
+  assert.ok(!("also_allows" in (await unseal(content, plain.key))));
 });
 
 test("agents can't text the user, or fill the user's phone", async (t) => {

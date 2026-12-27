@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import {
+  createDecipheriv,
+  createPublicKey,
+  generateKeyPairSync,
+  verify,
+} from "node:crypto";
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -279,6 +284,51 @@ test("the user approves on a paired phone, once", async (t) => {
     outbox.sealed(push.id, () => phone.credential),
     null,
   );
+});
+
+test("approving in the app at the hourly limit starts a new count", async (t) => {
+  const { config, phones, ask, answer, service, outbox } = setUp(t, {
+    LATA_SEND_PER_HOUR: "1",
+  });
+  new Recipients(config).allow(ANA);
+  const phone = pairedPhone(phones);
+  const free = (key: string) => {
+    const { id } = service.submit(key, [{ to: ANA, text: key }]);
+    return service.status(id).state === "queued";
+  };
+  assert.ok(free("first"));
+  const { push } = await ask("second");
+  const sealed = outbox.sealed(push.id, () => phone.credential);
+  assert.ok(sealed);
+  const key = Buffer.from(push.key, "base64url");
+  const decipher = createDecipheriv("aes-256-gcm", key, sealed.subarray(0, 12));
+  decipher.setAuthTag(sealed.subarray(-16));
+  const opened = decipher.update(sealed.subarray(12, -16));
+  assert.equal(JSON.parse(opened.toString()).also_allows, 1);
+  const told = batchProof(push.key, "also allows 1");
+  const approval = phone.approve(push.id, { told });
+  assert.equal(answer(push.id, approval).result, "approved");
+  assert.ok(free("third"));
+  assert.ok(!free("fourth"));
+});
+
+test("an app that didn't say what else it allows approves only the batch", async (t) => {
+  for (const wrong of ["", "also allows 2", "approved 1"]) {
+    const { config, phones, ask, answer, service } = setUp(t, {
+      LATA_SEND_PER_HOUR: "1",
+    });
+    new Recipients(config).allow(ANA);
+    const phone = pairedPhone(phones);
+    const submit = (key: string) =>
+      service.status(service.submit(key, [{ to: ANA, text: key }]).id).state;
+    assert.equal(submit("first"), "queued");
+    const { id, push } = await ask("second");
+    const told = wrong && batchProof(push.key, wrong);
+    const approval = phone.approve(push.id, { told });
+    assert.equal(answer(push.id, approval).result, "approved");
+    assert.equal(service.status(id).state, "queued");
+    assert.equal(submit("third"), "waiting_for_approval");
+  }
 });
 
 test("only the user's passkey approves, for exactly that batch", async (t) => {

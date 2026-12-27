@@ -34,6 +34,9 @@ const NOTICES_PER_HOUR = 5;
 // have been texted about. `audience` has who was in a group when it was added.
 // `push` is a notification to the user's phone about a request, and its `phone`
 // the passkey it was for. What it held is deleted once the request isn't waiting.
+// `allowance` has how many more texts the user is told that approving a request
+// allows. Only the last one that did has `approved_at`. `uncounted` lists
+// requests that no longer count toward the hourly limit since then.
 const SCHEMA = `
   PRAGMA secure_delete = ON;
   PRAGMA foreign_keys = ON;
@@ -67,6 +70,12 @@ const SCHEMA = `
     sealed_id TEXT NOT NULL UNIQUE, sealed BLOB, cancel_proof TEXT,
     result_key TEXT, phone TEXT NOT NULL, state TEXT NOT NULL,
     asked_at INTEGER NOT NULL, stamp INTEGER NOT NULL) STRICT;
+  CREATE TABLE IF NOT EXISTS allowance (
+    request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE,
+    texts INTEGER NOT NULL, approved_at INTEGER) STRICT;
+  CREATE TABLE IF NOT EXISTS uncounted (
+    request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS gap (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL) STRICT;
@@ -114,6 +123,8 @@ export interface FollowedText extends Pick<Item, "guid" | "state"> {
 export interface Request {
   id: string;
   waiting: Waiting | null;
+  /** How many more texts approving it allows. Null if only its own. */
+  alsoAllows: number | null;
   paused: Paused | null;
   createdAt: number;
   expiresAt: number;
@@ -198,6 +209,7 @@ export class Outbox {
   /**
    * Adds a request, or finds the one already made with the same key. A request
    * that is free goes out without approval, unless there have been too many.
+   * Then approving it also starts a new count.
    * Only one can wait for approval at a time. `replaces` cancels that one, and
    * must name it, so that nothing is discarded that the caller doesn't know of.
    */
@@ -240,10 +252,20 @@ export class Outbox {
         .prepare(
           `SELECT count(*) AS n FROM item JOIN request r ON r.id = request_id
            WHERE r.waiting IS NULL AND r.approved = 0 AND r.created_at > ?
+             AND r.id NOT IN (SELECT request_id FROM uncounted)
              AND kind NOT IN ('notice', 'answer') AND state NOT IN ('cancelled', 'expired', 'group_changed')`,
         )
         .get(now - HOUR_MS);
-      const isOver = Number(recent?.n) + items.length > freePerHour;
+      // Clients can have different limits. None may send more than the user was
+      // told when they last allowed more.
+      const allowed = db
+        .prepare("SELECT texts FROM allowance WHERE approved_at > ?")
+        .get(now - HOUR_MS);
+      const limit = Math.min(
+        freePerHour,
+        Number(allowed?.texts ?? freePerHour),
+      );
+      const isOver = Number(recent?.n) + items.length > limit;
       const waiting = !isFree ? "approval" : isOver ? "hourly_limit" : null;
       // If this throws, nothing is saved and nothing is cancelled.
       const isReplacement =
@@ -265,6 +287,12 @@ export class Outbox {
       }
       if (isReplacement) {
         db.prepare("INSERT INTO replacement VALUES (?)").run(id);
+      }
+      if (waiting === "hourly_limit") {
+        db.prepare("INSERT INTO allowance VALUES (?, ?, NULL)").run(
+          id,
+          freePerHour,
+        );
       }
       return { id, isNew: true };
     });
@@ -335,9 +363,15 @@ export class Outbox {
          WHERE request_id = ? ORDER BY i.id`,
       )
       .all(id) as Row[];
+    const allowance = db
+      .prepare("SELECT texts FROM allowance WHERE request_id = ?")
+      .get(id);
+    const canApprove =
+      row.waiting !== null && items.some(({ state }) => state === "queued");
     return {
       id,
       waiting: row.waiting as Waiting | null,
+      alsoAllows: canApprove && allowance ? Number(allowance.texts) : null,
       paused: row.paused as Paused | null,
       createdAt: Number(row.created_at),
       expiresAt: Number(row.expires_at),
@@ -372,7 +406,8 @@ export class Outbox {
   approve(id: string, answer?: Answer): void {
     this.#change((db) => {
       this.#expire(db);
-      const count = this.#approve(db, id);
+      // The Mac and lata's text both say what else this allows.
+      const count = this.#approve(db, id, true);
       if (count === null) {
         throw new LataError(
           "Nothing with that send_id is waiting for approval.",
@@ -382,8 +417,11 @@ export class Outbox {
     });
   }
 
-  /** Returns how many texts, or null if it wasn't waiting for approval. */
-  #approve(db: DatabaseSync, id: string): number | null {
+  /**
+   * Returns how many texts, or null if it wasn't waiting for approval. It allows
+   * more only if the user was told so.
+   */
+  #approve(db: DatabaseSync, id: string, isTold: boolean): number | null {
     const { changes } = db
       .prepare(
         // Someone who approves it wants it sent, even if they paused it before.
@@ -396,12 +434,47 @@ export class Outbox {
       .run(this.#now() + EXPIRES_MS, id);
     if (changes === 0) return null;
     this.#closeApprovals(db);
+    if (isTold) this.#allowMore(db, id);
     const queued = db
       .prepare(
         "SELECT count(*) AS n FROM item WHERE request_id = ? AND state = 'queued'",
       )
       .get(id);
     return Number(queued?.n);
+  }
+
+  /**
+   * Starts a new count for the hourly limit, if this waited for that. It marks
+   * what was sent until now, instead of comparing times, so that setting the
+   * clock back can't lift the limit.
+   */
+  #allowMore(db: DatabaseSync, id: string): void {
+    const now = this.#now();
+    const allowance = db
+      .prepare("SELECT 1 FROM allowance WHERE request_id = ?")
+      .get(id);
+    if (!allowance) return;
+    // Only this one, or an older one dated in the future could still apply.
+    db.prepare(
+      "UPDATE allowance SET approved_at = iif(request_id = ?, ?, NULL)",
+    ).run(id, now);
+    db.prepare(
+      `INSERT OR IGNORE INTO uncounted SELECT id FROM request
+       WHERE waiting IS NULL AND approved = 0 AND created_at > ?`,
+    ).run(now - HOUR_MS);
+  }
+
+  /**
+   * Makes earlier texts count again, if this is what allowed more, or for all.
+   * `approved_at` stays, because it also limits clients with a higher limit, and
+   * an agent can cancel. Taking an approval back must not allow anything.
+   */
+  #allowNoMore(db: DatabaseSync, id: string | null): void {
+    db.prepare(
+      `DELETE FROM uncounted WHERE EXISTS (
+         SELECT 1 FROM allowance WHERE approved_at IS NOT NULL
+           AND request_id = coalesce(?, request_id))`,
+    ).run(id);
   }
 
   /** How often the user was asked in the last hour, by text or notification. */
@@ -478,12 +551,18 @@ export class Outbox {
   }
 
   /** An open request that the user was sent a notification about. */
-  pushed(
-    sealedId: string,
-  ): { cancelProof: string; resultKey: string; phone: string } | null {
+  pushed(sealedId: string): {
+    cancelProof: string;
+    resultKey: string;
+    phone: string;
+    /** How many more texts approving it allows. Null if only its own. */
+    alsoAllows: number | null;
+  } | null {
     const row = this.#open()
       .prepare(
-        `SELECT cancel_proof, result_key, phone FROM push JOIN request r ON r.id = request_id
+        `SELECT cancel_proof, result_key, phone, a.texts FROM push
+         JOIN request r ON r.id = push.request_id
+         LEFT JOIN allowance a ON a.request_id = r.id
          WHERE sealed_id = ? AND sealed IS NOT NULL AND r.expires_at > ?`,
       )
       .get(sealedId, this.#now());
@@ -492,6 +571,7 @@ export class Outbox {
       cancelProof: row.cancel_proof as string,
       resultKey: row.result_key as string,
       phone: row.phone as string,
+      alsoAllows: row.texts === null ? null : Number(row.texts),
     };
   }
 
@@ -554,9 +634,14 @@ export class Outbox {
 
   /**
    * Does what the user chose in the app. The caller must have checked that it
-   * was the user. Returns how many texts, or null if it isn't waiting any more.
+   * was the user, and whether the app told them what else approving allows.
+   * Returns how many texts, or null if it isn't waiting any more.
    */
-  answerPush(sealedId: string, action: "approve" | "cancel"): number | null {
+  answerPush(
+    sealedId: string,
+    action: "approve" | "cancel",
+    isTold = false,
+  ): number | null {
     return this.#change((db) => {
       this.#expire(db);
       const row = db
@@ -567,7 +652,7 @@ export class Outbox {
       if (!row) return null;
       const id = row.request_id as string;
       return action === "approve"
-        ? this.#approve(db, id)
+        ? this.#approve(db, id, isTold)
         : this.#cancel(db, id);
     });
   }
@@ -751,7 +836,8 @@ export class Outbox {
   }
 
   /**
-   * Cancels what hasn't been handed to Messages, in one request or in all.
+   * Cancels what hasn't been handed to Messages, in one request or in all. If
+   * approving it allowed more texts, that ends too.
    * Returns how many texts.
    */
   cancel(id: string | null): number {
@@ -771,6 +857,7 @@ export class Outbox {
       )
       .run(this.#now(), id);
     this.#closeApprovals(db);
+    this.#allowNoMore(db, id);
     return Number(changes);
   }
 

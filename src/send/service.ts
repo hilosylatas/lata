@@ -54,6 +54,8 @@ export interface SendStatus {
 export interface Preview {
   id: string;
   texts: { to: Recipient; text: string | null; state: ItemState }[];
+  /** How many more texts approving allows. Null if only these. */
+  also_allows: number | null;
 }
 
 function approvalText({
@@ -185,9 +187,10 @@ export class SendService {
   }
 
   preview(id: string): Preview {
-    const { items } = this.#outbox.get(id);
+    const { items, alsoAllows } = this.#outbox.get(id);
     return {
       id,
+      also_allows: alsoAllows,
       texts: items.map(({ target, text, state, members }) => ({
         to: this.#policy.describe(target, members),
         text,
@@ -238,10 +241,11 @@ export class SendService {
     // Not by text, because a paired phone replaces that. The status says why.
     if (phone === "unreadable") return true;
     if (!phone) return this.askByText(id);
-    const { texts, expires_at } = this.#content(id);
+    const content = this.#content(id);
+    const { texts } = content;
     const credential = phone.credential.id;
     const started = this.#outbox.startPush(id, credential, () => {
-      const sealed = seal({ credential, expires_at, texts });
+      const sealed = seal({ credential, ...content });
       return {
         sealed,
         cancelProof: cancelProof(sealed),
@@ -265,8 +269,10 @@ export class SendService {
   }
 
   #content(id: string) {
+    const { texts, also_allows } = this.preview(id);
     return {
-      texts: this.preview(id).texts.map(({ to, text }) => ({ to, text })),
+      texts: texts.map(({ to, text }) => ({ to, text })),
+      ...(also_allows === null ? {} : { also_allows }),
       expires_at: new Date(this.#outbox.get(id).expiresAt).toISOString(),
     };
   }
@@ -276,10 +282,10 @@ export class SendService {
     const { approval } = this.#config;
     if (!approval) return true;
     const { host, notify, page } = approval;
-    const { texts, expires_at } = this.#content(id);
+    const content = this.#content(id);
     return this.#outbox.ask(id, notify, (code, isReplacement) => {
-      const sealed = seal({ code, expires_at, texts });
-      const count = texts.length;
+      const sealed = seal({ code, ...content });
+      const count = content.texts.length;
       return {
         sealed,
         text: approvalNotice({
@@ -289,6 +295,7 @@ export class SendService {
           code,
           sealed,
           isReplacement,
+          alsoAllows: content.also_allows ?? null,
         }),
       };
     });

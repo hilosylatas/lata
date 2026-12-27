@@ -653,6 +653,25 @@ test("a group name is shown only if the user or a known sender set it", async (t
   assert.equal(await nameAfter("Set before history", null), participants);
 });
 
+test("the user is told what else approving allows at the hourly limit", async (t) => {
+  const env = { LATA_SEND: "on", LATA_SEND_PER_HOUR: "1" };
+  const { call, questions } = await start(t, env, () => "accept");
+  const send = (request_id: string, to = "+15550100001") =>
+    call<{ state: string }>("send_message", { to, text: "hi", request_id });
+  // It stays queued, because a server with a test database never sends.
+  await send("a");
+  assert.equal(questions.length, 0);
+  await send("b");
+  assert.match(
+    questions[0] ?? "",
+    /^Send this text from your account\? Approving this also allows 1 more text without asking\.\n\n1\. To: Ana Example /,
+  );
+  await send("c");
+  assert.equal(questions.length, 1);
+  await send("d", "+15550100002");
+  assert.match(questions[1] ?? "", /^Send this text from your account\?\n\n/);
+});
+
 test("sending is off by default, and asks before texting someone new", async (t) => {
   const off = await start(t);
   const names = async ({ client }: typeof off) =>
