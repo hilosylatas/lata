@@ -130,7 +130,8 @@ Replaces the texts in 4c with notifications and a passkey ([#20](https://github.
 - [x] Notify the paired phone, and check the signature that comes back
 - [x] hilo passes on the answer
 - [x] The page can be installed, and approves or cancels
-- [ ] Live test with all three, including with the app closed, a Focus on, and a paired watch
+- [x] After approving, the app shows how sending goes
+- [x] Live test with all three: approving, following two texts until they were sent, and cancelling. Notifications also arrived with the app closed. A Focus silenced one, but the batch was still there later. A paired watch showed one while the phone was locked, but it can only be opened on the phone
 - [ ] Decide whether to remove approval by text, once notifications have proved dependable
 
 **Done when:** the user approves a batch in the app, away from the Mac.
