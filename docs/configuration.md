@@ -20,7 +20,7 @@ These control [sending](#send-texts):
 | --- | --- |
 | `LATA_SEND` | `on` lets agents on this Mac send texts. Default `off`. |
 | `LATA_SEND_REPLY_DAYS` | A reply needs no approval this many days after someone you know wrote. Default `7`. |
-| `LATA_SEND_PER_HOUR` | How many texts can go out without approval in an hour. More wait for your approval. Default `10`. |
+| `LATA_SEND_PER_HOUR` | How many texts can go out without approval in an hour. After that, the next one waits for your approval, which also [allows this many again](#send-texts). Default `10`. |
 | `LATA_SEND_GAP_SECONDS` | Wait between texts, such as `15` or `10-20`. Default `10-20`. |
 | `LATA_SEND_BATCH_SIZE` | Most texts in one batch. Default `100`. |
 | `LATA_SEND_PAUSE_AFTER` | Pause a batch after this many texts in a row don't go through. Default `3`. |
@@ -69,6 +69,8 @@ npm run outbox -- list
 npm run outbox -- approve SEND_ID   # shows every recipient and text first
 npm run outbox -- stop              # cancels everything not sent yet, in every batch
 ```
+
+Texts that need no approval are limited to `LATA_SEND_PER_HOUR`. After that, the next one waits for your approval, and approving it lets agents send that many more without asking. You are told so before you approve. Approving anything else allows only what you see, and so does an approval page too old to tell you. To take it back, run `stop`, or `cancel` with that `SEND_ID`.
 
 `show`, `cancel`, `pause` and `resume` also take a `SEND_ID`. Texts go out only while lata is running, so when you close your MCP client, a batch stops after the text being sent, and continues the next time the client starts lata.
 

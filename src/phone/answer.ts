@@ -30,6 +30,8 @@ const schema = z.discriminatedUnion("action", [
     client_data: field,
     authenticator_data: field,
     signature: field,
+    /** Shows that the app told the user what else this allows. */
+    also_allows_proof: field.optional(),
   }),
   z.strictObject({ action: z.literal("cancel"), proof: field }),
   z.strictObject({ action: z.literal("pair"), sealed: field }),
@@ -152,6 +154,16 @@ export function takeAnswer(
     return finish("cancelled", outbox.answerPush(id, "cancel"));
   }
   if (!isApprovedBy(phone, id, answer)) return { result: "refused" };
+  // An older app doesn't say it, so approving there allows only these texts.
+  // hilo can't make this proof. If it leaves it out, lata only asks sooner.
+  const { alsoAllows, resultKey } = batch;
+  const isTold =
+    alsoAllows !== null &&
+    answer.also_allows_proof !== undefined &&
+    isSame(
+      answer.also_allows_proof,
+      prove(resultKey, `also allows ${alsoAllows}`),
+    );
   // Checks again that it is still waiting, because all this took time.
-  return finish("approved", outbox.answerPush(id, "approve"));
+  return finish("approved", outbox.answerPush(id, "approve", isTold));
 }

@@ -6,6 +6,7 @@ import { loadConfig } from "./config.ts";
 import { createContext } from "./context.ts";
 import { LataError } from "./errors.ts";
 import { conditionsShape } from "./saved-filters.ts";
+import { alsoAllowsNote } from "./send/approval.ts";
 import { createSends } from "./send/create.ts";
 import { sendWithMessages } from "./send/messages-app.ts";
 import { formatPreview, type Preview } from "./send/service.ts";
@@ -199,11 +200,13 @@ async function confirmSend(
   preview: Preview,
   canAskOnPhone: boolean,
 ): Promise<boolean | null> {
-  const { length } = preview.texts;
+  const { also_allows, texts } = preview;
+  const { length } = texts;
   if (!canAsk() || length > MAX_TEXTS_IN_PROMPT) return null;
   const what = length === 1 ? "this text" : `these ${length} texts`;
+  const more = also_allows === null ? "" : ` ${alsoAllowsNote(also_allows)}`;
   return askUser(
-    `Send ${what} from your account?\n\n${formatPreview(preview)}`,
+    `Send ${what} from your account?${more}\n\n${formatPreview(preview)}`,
     canAskOnPhone ? CONFIRM_BEFORE_PHONE_MS : CONFIRM_TIMEOUT_MS,
   );
 }

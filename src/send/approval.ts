@@ -22,6 +22,8 @@ const LINK =
 interface Content {
   expires_at: string;
   texts: { to: Recipient; text: string | null }[];
+  /** How many more texts approving allows. Left out if only these. */
+  also_allows?: number;
 }
 
 /** What the page shows. Format 1, for a link that lata texts to the user. */
@@ -106,6 +108,10 @@ export function readAnswer(text: string | null): string | null {
   return /^(c|[0-9]{6})$/.test(answer) ? answer : null;
 }
 
+/** Tells the user, before they approve, that it allows more than what they see. */
+export const alsoAllowsNote = (count: number) =>
+  `Approving this also allows ${count} more ${count === 1 ? "text" : "texts"} without asking.`;
+
 /** Holds nothing that an agent wrote, and no names. */
 export function approvalNotice(options: {
   page: string;
@@ -115,11 +121,15 @@ export function approvalNotice(options: {
   sealed: Sealed;
   /** The user may have been texted about another one, which is now void. */
   isReplacement: boolean;
+  /** How many more texts approving allows. Null if only these. */
+  alsoAllows: number | null;
 }): string {
-  const { page, host, count, code, sealed, isReplacement } = options;
+  const { page, host, count, code, sealed, isReplacement, alsoAllows } =
+    options;
   const what = count === 1 ? "a text" : `${count} texts`;
   const instead = isReplacement ? " This replaces the last request." : "";
-  return `lata: an agent wants to send ${what}.${instead} Reply ${code} to approve, or c to cancel.\n${page}#${FORMAT}/${host}/${sealed.id}/${sealed.key}`;
+  const more = alsoAllows === null ? "" : ` ${alsoAllowsNote(alsoAllows)}`;
+  return `lata: an agent wants to send ${what}.${instead}${more} Reply ${code} to approve, or c to cancel.\n${page}#${FORMAT}/${host}/${sealed.id}/${sealed.key}`;
 }
 
 const texts = (count: number) => (count === 1 ? "1 text" : `${count} texts`);

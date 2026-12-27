@@ -20,6 +20,7 @@ Withholding unknown senders narrows who can try to give your agent instructions,
 Sending is off by default. When it's on:
 
 - **Agents can reply without asking you** in chats where a contact or allowed sender wrote recently. In a group, that includes everyone in it. A reply could contain anything the agent knows, so limit what else it can read.
+- **An hourly limit** applies to texts sent without asking you, 10 by default. When it is reached, lata asks you, and approving also allows that many again. lata says so where you approve, so if you didn't expect so many texts, cancel instead.
 - Everything else needs [your approval](configuration.md#send-texts), unless you allowed the recipient. An agent that can run commands on your Mac could approve its own texts, so don't give one that access.
 - If you [approve from your phone](configuration.md#approve-from-your-phone), hilo can't read what is waiting, change it or approve it. The page that shows it could mislead you about what you approve, if someone took it over, so approve only what you expect, or host your own copy. Your passkey syncs to your other devices, and approves from those too.
 - If you [approve by text](configuration.md#approve-by-text) instead, anyone who can use Messages as you can approve too, though they could already text as you.

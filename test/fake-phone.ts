@@ -24,6 +24,8 @@ export type Changes = {
   site?: string;
   flags?: number;
   credential?: string;
+  /** What the app sends along if it told the user what else this allows. */
+  told?: string;
 };
 
 export function fakePhone() {
@@ -71,6 +73,7 @@ export function fakePhone() {
         client_data: client.toString("base64url"),
         authenticator_data: data.toString("base64url"),
         signature: sign("sha256", signed, privateKey).toString("base64url"),
+        ...(changes.told && { also_allows_proof: changes.told }),
       });
     },
   };
