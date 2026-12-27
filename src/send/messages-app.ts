@@ -28,7 +28,8 @@ const TIMEOUT_MS = 120_000;
 /** Can't be in a text, because checkText refuses control characters. */
 const SEPARATOR = 31;
 const NOT_PERMITTED = -1743;
-const NOT_FOUND = -1728;
+/** The second is for an account, such as SMS on a Mac that doesn't have it. */
+const NOT_FOUND = [-1728, -1719];
 
 // The text arrives through stdin, never as part of the script. Arguments would
 // show in the process list.
@@ -49,6 +50,14 @@ tell application "Messages"
   send theText to theRecipient
 end tell`;
 
+/** What it means that the script failed with this error. */
+export function answerFor(problem: string): SendAnswer {
+  // The rest can repeat the recipient, so it isn't logged.
+  const number = Number(/\((-?\d+)\)\s*$/.exec(problem)?.[1]);
+  if (number === NOT_PERMITTED) return "not_permitted";
+  return NOT_FOUND.includes(number) ? "not_found" : "unclear";
+}
+
 export const sendWithMessages: SendWithMessages = ({ target, service, text }) =>
   new Promise((resolve) => {
     const child = spawn("/usr/bin/osascript", ["-e", SCRIPT], {
@@ -62,11 +71,7 @@ export const sendWithMessages: SendWithMessages = ({ target, service, text }) =>
     child.stdin.on("error", () => {});
     child.once("error", () => resolve("unclear"));
     child.once("close", (code) => {
-      if (code === 0) return resolve("asked");
-      // The rest can repeat the recipient, so it isn't logged.
-      const number = Number(/\((-?\d+)\)\s*$/.exec(problem)?.[1]);
-      if (number === NOT_PERMITTED) return resolve("not_permitted");
-      resolve(number === NOT_FOUND ? "not_found" : "unclear");
+      resolve(code === 0 ? "asked" : answerFor(problem));
     });
     const id = target.kind === "group" ? target.guid : target.handle;
     child.stdin.end(

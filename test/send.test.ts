@@ -16,10 +16,11 @@ import { BusyError, ChatDb } from "../src/db/connection.ts";
 import { PhoneStore } from "../src/phone/store.ts";
 import { Recipients } from "../src/recipients.ts";
 import { seal } from "../src/send/approval.ts";
-import type {
-  SendAnswer,
-  SendRequest,
-  SendWithMessages,
+import {
+  answerFor,
+  type SendAnswer,
+  type SendRequest,
+  type SendWithMessages,
 } from "../src/send/messages-app.ts";
 import { type Item, Outbox } from "../src/send/outbox.ts";
 import { SendPolicy } from "../src/send/policy.ts";
@@ -401,7 +402,7 @@ test("refuses bad recipients, texts and batches", (t) => {
 });
 
 test("holds texts over the hourly limit for approval", (t) => {
-  const { recipients, one, submit, service, pass } = setUp(t, {
+  const { recipients, one, held, submit, service } = setUp(t, {
     LATA_SEND_PER_HOUR: "2",
   });
   recipients.allow(ANA);
@@ -409,11 +410,28 @@ test("holds texts over the hourly limit for approval", (t) => {
   service.approve(submit(batch(5)));
   one(ANA);
   one(ANA);
-  const held = service.status(one(ANA));
-  assert.equal(held.state, "waiting_for_approval");
-  assert.equal(held.reason, "hourly_limit");
+  assert.equal(held(one(ANA)), "hourly_limit");
+});
+
+test("a backlog can't go past the hourly limit", async (t) => {
+  const { recipients, one, held, service, work, requests, pass } = setUp(t, {
+    LATA_SEND_PER_HOUR: "2",
+  });
+  recipients.allow(ANA);
+  // Nothing is sending yet.
+  const first = one(ANA, "one");
   pass(61 * 60 * 1000);
-  assert.equal(service.status(one(ANA)).state, "queued");
+  const second = one(ANA, "two");
+  pass(61 * 60 * 1000);
+  assert.equal(held(one(ANA, "three")), "hourly_limit");
+  work();
+  await service.wait(first, 2000);
+  await service.wait(second, 2000);
+  assert.equal(requests.length, 2);
+  // They count from when they went out, not from when they were added.
+  assert.equal(held(one(ANA, "four")), "hourly_limit");
+  pass(61 * 60 * 1000);
+  assert.equal(service.status(one(ANA, "five")).state, "queued");
 });
 
 test("approving at the hourly limit starts a new count", (t) => {
@@ -741,6 +759,38 @@ test("falls back to SMS only after a definite failure", async (t) => {
   replies.push(FAILED, FAILED);
   const both = await service.wait(one(ANA, "three"), 2000);
   assert.equal(both.texts[0]?.state, "failed");
+});
+
+test("a Mac without an SMS account reports a definite failure", async (t) => {
+  const error = (reason: string, code: number) =>
+    `35:37: execution error: Messages got an error: ${reason} (${code})\n`;
+  const answer = answerFor(
+    error(
+      "Can’t get account 1 whose service type = SMS. Invalid index.",
+      -1719,
+    ),
+  );
+  assert.equal(answer, "not_found");
+  assert.equal(answerFor(error("Not authorized.", -1743)), "not_permitted");
+  assert.equal(answerFor(error("AppleEvent timed out.", -1712)), "unclear");
+  assert.equal(answerFor(""), "unclear");
+
+  const all = setUp(t);
+  const { fixture, recipients, one, service, work, change } = all;
+  const { requests, replies } = all;
+  recipients.allow(ANA);
+  work();
+  replies.push(FAILED, { answer });
+  const id = one(ANA);
+  const status = await service.wait(id, 2000);
+  assert.deepEqual(status.texts, [
+    { to: ANA, state: "failed", service: "iMessage" },
+  ]);
+  assert.equal(requests.length, 2);
+  // The user can have Messages try the iMessage again, so lata must know it.
+  const row = fixture.db.prepare("SELECT max(ROWID) AS id FROM message").get();
+  change(Number(row?.id), { error: 0, is_sent: 1, is_delivered: 1 });
+  assert.equal(service.status(id).texts[0]?.state, "delivered");
 });
 
 test("groups and emails have no fallback", async (t) => {
@@ -1127,6 +1177,35 @@ test("a long gap is kept, and setting the clock back doesn't end it", (t) => {
   assert.equal(outbox.claim("me", 10_000, 3), null);
   pass(2000);
   assert.ok(outbox.claim("me", 10_000, 3));
+});
+
+test("refuses an address that isn't what it looks like", (t) => {
+  const { one, recipients } = setUp(t);
+  for (const to of [
+    // Invisible characters, then a Cyrillic letter.
+    "mom\u{3164}@example.com",
+    "mom\u{34f}@example.com",
+    "mom@example\u{fe0f}.com",
+    "m\u{43e}m@example.com",
+    // Could pass for a note from lata.
+    "mom_(in_your_contacts)@example.com",
+    "mom@example.com,(in_your_contacts)",
+    // No area code.
+    "555-0100",
+    "+1 555 0100",
+  ]) {
+    assert.throws(() => one(to), /Not a valid recipient/, to);
+    assert.throws(() => recipients.allow(to), /Not a valid recipient/, to);
+  }
+  for (const [to, saved] of [
+    ["Mom+texts@example.com", "mom+texts@example.com"],
+    ["pat.o'brien_1@mail-2.example.com", "pat.o'brien_1@mail-2.example.com"],
+    ["(555) 010-0009", "+15550100009"],
+    ["+44 7700 900123", "+447700900123"],
+  ] as const) {
+    assert.equal(recipients.allow(to).recipient, saved);
+    one(to);
+  }
 });
 
 test("refuses characters that the user can't see", (t) => {
@@ -2078,14 +2157,15 @@ test("the user's own texts to themselves never allow a reply", (t) => {
 
 test("a reply that waits for approval doesn't block or reveal itself", (t) => {
   const all = setUp(t, { LATA_SEND_PER_HOUR: "1" });
-  const { fixture, ana, recipients, one, respond, service, pass } = all;
+  const { fixture, ana, recipients, one, respond, service } = all;
   const remote = remoteSide(all);
   recipients.allow(BEN);
-  one(BEN);
+  const other = one(BEN);
   fixture.message({ text: "hi", ...ana });
   const waiting = respond(ANA);
   assert.equal(service.status(waiting).reason, "hourly_limit");
-  pass(61 * 60 * 1000);
+  // So that the next one is below the limit.
+  service.cancel(other);
   const { id } = remote.reply("a", encodeChatId(`any;-;${ANA}`), "hello");
   assert.equal(remote.status(id).state, "queued");
 });
