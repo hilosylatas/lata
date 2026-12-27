@@ -7,15 +7,19 @@ import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { loadConfig } from "../src/config.ts";
 import { encodeChatId, encodeCursor } from "../src/cursor.ts";
 import { hasMessageSince } from "../src/db/queries.ts";
 import { msToAppleTime } from "../src/decode/timestamp.ts";
 import { newPairing, pairingLink } from "../src/phone/pairing.ts";
-import { approvalNotice, seal } from "../src/send/approval.ts";
+import { PhoneStore } from "../src/phone/store.ts";
+import { seal } from "../src/send/approval.ts";
 import { Outbox } from "../src/send/outbox.ts";
 import type { ConversationResult } from "../src/tools/get-conversation.ts";
 import type { ListMessagesResult } from "../src/tools/list-messages-since.ts";
+import { pairedPhone } from "./fake-phone.ts";
 import { Fixture } from "./fixtures/build-db.ts";
 
 // These tests run the real remote server against a synthetic database.
@@ -84,7 +88,7 @@ async function start(t: TestContext, env: Record<string, string> = {}) {
 const texts = ({ messages }: { messages: { text: string | null }[] }) =>
   messages.map(({ text }) => text);
 
-test("offers only the read tools, and doesn't mention the others", async (t) => {
+test("without sending, offers only the read tools, and doesn't mention the others", async (t) => {
   const { client, raw } = await start(t);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(({ name }) => name).sort(), [
@@ -315,7 +319,7 @@ test("stops on endless input, and when hilo goes away", async (t) => {
   assert.deepEqual(await once(abandoned, "exit"), [0, null]);
 });
 
-const CONTENT = { code: "123456", expires_at: "", texts: [] };
+const CONTENT = { credential: "", expires_at: "", texts: [] };
 
 test("hands out only encrypted approvals, by exact id, and never as a tool", async (t) => {
   const { fixture, client, raw, log } = await start(t);
@@ -330,7 +334,15 @@ test("hands out only encrypted approvals, by exact id, and never as a tool", asy
     freePerHour: 10,
   });
   const sealed = seal(CONTENT);
-  outbox.ask(id, ANA, () => ({ text: "MARKER-notice", sealed }));
+  const phones = new PhoneStore(loadConfig(fixture.env).phonePath);
+  const { credential } = pairedPhone(phones);
+  assert.ok(
+    outbox.startPush(id, credential, () => ({
+      sealed,
+      cancelProof: "",
+      resultKey: "",
+    })),
+  );
 
   const answer = z.object({ sealed: z.string().nullable() }).strict();
   const get = (sealedId: string) =>
@@ -395,56 +407,6 @@ test("an outbox that can't be read doesn't look like a missing approval", async 
   assert.match(log(), /approval\/get: 1 failed/);
 });
 
-test("agents never see the user's replies about approval", async (t) => {
-  const { fixture, ana, list, history } = await start(t);
-  fixture.contacts("B", [
-    { first: "Me", phones: ["+15550100050"], emails: ["me@example.com"] },
-  ]);
-  const { next_cursor: cursor } = await list();
-  // As Messages stores a text between two of the user's own addresses.
-  const mine = ["+15550100050", "me@example.com"].map((id) => {
-    const handle = fixture.handle(id);
-    const chat = fixture.chat({ identifier: id, members: [handle] });
-    return { id, handle, chat };
-  });
-  const group = fixture.chat({
-    identifier: "chat123",
-    members: [ana.sender],
-    group: true,
-  });
-  for (const { id, handle, chat } of mine) {
-    const columns = { destination_caller_id: id };
-    for (const text of ["123456", " C\n", "c", "note 123456"]) {
-      const sent = fixture.message({
-        text,
-        chat,
-        columns: { ...columns, is_from_me: 1, is_sent: 1 },
-      });
-      fixture.message({ text, chat, sender: handle, columns });
-      if (text === "123456") {
-        fixture.reaction({ chat, to: sent, columns: { is_from_me: 1 } });
-      }
-    }
-  }
-  // Anywhere else, these are ordinary texts.
-  fixture.message({ text: "123456", ...ana });
-  fixture.message({ text: "c", chat: group, sender: ana.sender });
-
-  const own = [null, "note 123456", "note 123456"];
-  const page = await list({ cursor });
-  assert.deepEqual(texts(page), [...own, ...own, "123456", "c"]);
-  for (const message of page.messages) {
-    assert.notEqual(message.reaction?.to_text, "123456");
-  }
-  assert.equal(page.omitted, 12);
-  for (const { id } of mine) {
-    const result = await history({ chat: chatId(id) });
-    assert.deepEqual(texts(result), own);
-    assert.equal(result.messages[0]?.reaction?.to_text, null);
-    assert.equal(result.omitted, 6);
-  }
-});
-
 test("agents never see a link for pairing a phone", async (t) => {
   const { fixture, ana, list, history } = await start(t);
   const { next_cursor: cursor } = await list();
@@ -469,19 +431,11 @@ test("agents never see a link for pairing a phone", async (t) => {
   }
 });
 
-test("agents never see the link for approving, or its key", async (t) => {
+test("agents never see a link that an earlier version texted the user", async (t) => {
   const { fixture, ana, list, history } = await start(t);
   const { next_cursor: cursor } = await list();
   const sealed = seal(CONTENT);
-  const text = approvalNotice({
-    page: "https://page.example.com/",
-    host: "mac.example.com",
-    count: 2,
-    code: "123456",
-    sealed,
-    isReplacement: false,
-    alsoAllows: null,
-  });
+  const text = `lata: an agent wants to send 2 texts. Reply 123456 to approve, or c to cancel.\nhttps://page.example.com/#1/mac.example.com/${sealed.id}/${sealed.key}`;
   // Messages stores what the user sends to themselves twice.
   const sent = fixture.message({
     text,
@@ -500,4 +454,229 @@ test("agents never see the link for approving, or its key", async (t) => {
     assert.equal(result.messages[1]?.reaction?.to_text, null);
     assert.equal(result.omitted, 2);
   }
+});
+
+type Status = {
+  send_id: string;
+  state: string;
+  reason?: string;
+  help?: string;
+  counts: object;
+};
+const SENDING = { LATA_SEND: "on" };
+
+test("with sending on, a reply goes ahead and a new conversation waits", async (t) => {
+  const { fixture, ana, client, raw, log } = await start(t, SENDING);
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map(({ name }) => name).sort(), [
+    "cancel_send",
+    "get_conversation",
+    "get_send_status",
+    "list_messages_since",
+    "reply",
+    "send_batch",
+    "send_message",
+  ]);
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const { isError, text } = await raw(name, args);
+    assert.ok(!isError, text);
+    return JSON.parse(text) as Status;
+  };
+  fixture.message({ text: "hi", ...ana });
+  // It stays queued, because a server with a test database never sends.
+  const reply = await call("reply", {
+    chat_id: chatId(ANA),
+    text: "MARKER-reply",
+    request_id: "MARKER-1",
+  });
+  assert.equal(reply.state, "queued");
+
+  const batch = {
+    texts: [
+      { to: BEN, text: "MARKER-a" },
+      { to: STRANGER, text: "MARKER-b" },
+    ],
+    request_id: "MARKER-2",
+  };
+  const held = await call("send_batch", batch);
+  assert.equal(held.state, "waiting_for_approval");
+  assert.match(held.help ?? "", /outbox -- approve/);
+  const { send_id } = held;
+  assert.equal((await call("send_batch", batch)).send_id, send_id);
+  assert.equal(
+    (await call("get_send_status", { send_id })).state,
+    "waiting_for_approval",
+  );
+  assert.deepEqual((await call("cancel_send", { send_id })).counts, {
+    cancelled: 2,
+  });
+
+  assert.match(log(), /reply: queued, 1 queued\n/);
+  assert.match(log(), /waiting_for_approval \(approval\), 2 queued/);
+  assert.match(log(), /cancel_send: .*2 cancelled/);
+  assert.doesNotMatch(log(), /MARKER|Ana|Ben|5550100/);
+  assert.ok(!log().includes(send_id) && !log().includes(chatId(ANA)));
+});
+
+test("never asks the user through hilo", async (t) => {
+  const { fixture } = setUp(t);
+  const client = new Client(
+    { name: "lata-test", version: "0.0.0" },
+    { capabilities: { elicitation: { form: {} } } },
+  );
+  let questions = 0;
+  client.setRequestHandler(ElicitRequestSchema, () => {
+    questions += 1;
+    return { action: "accept", content: {} };
+  });
+  t.after(() => client.close());
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: ["src/remote.ts"],
+      env: { ...fixture.env, ...SENDING, LATA_ALLOW_CHATS: "all" },
+      stderr: "ignore",
+    }),
+  );
+  const result = await client.callTool({
+    name: "send_message",
+    arguments: { to: ANA, text: "hello", request_id: "1" },
+  });
+  const [content] = result.content as [{ text: string }];
+  assert.equal(JSON.parse(content.text).state, "waiting_for_approval");
+  assert.equal(questions, 0);
+});
+
+test("a request from the Mac looks missing, and its id never gets out", async (t) => {
+  const { fixture, raw, log } = await start(t, SENDING);
+  const outbox = new Outbox(fixture.outboxPath);
+  t.after(() => outbox.close());
+  const { id } = outbox.add({
+    key: "a",
+    items: [{ target: { kind: "person", handle: STRANGER }, text: "secret" }],
+    isFree: false,
+    freePerHour: 10,
+  });
+  for (const tool of ["get_send_status", "cancel_send"]) {
+    const answer = await raw(tool, { send_id: id });
+    assert.ok(answer.isError);
+    assert.deepEqual(answer, await raw(tool, { send_id: "made-up" }));
+  }
+  const send = (args: object) =>
+    raw("send_message", { to: BEN, text: "hi", request_id: "a", ...args });
+  const blocked = await send({});
+  assert.ok(blocked.isError);
+  assert.match(blocked.text, /something else is waiting/);
+  assert.doesNotMatch(blocked.text, /send_id|1 text|since/);
+  assert.deepEqual(
+    await send({ replaces: id }),
+    await send({ replaces: "made-up" }),
+  );
+  assert.equal(outbox.get(id).items[0]?.state, "queued");
+  assert.match(log(), /send_message: refused/);
+  assert.ok(!log().includes(id));
+});
+
+test("sending to a guessed chat looks the same whether it is quiet, denied or missing", async (t) => {
+  const { fixture, ana, ben, raw } = await start(t, {
+    ...SENDING,
+    LATA_DENY_CHATS: BEN,
+  });
+  fixture.message({ text: "old", ...ana, at: daysAgo(8) });
+  fixture.message({ text: "denied", ...ben });
+  const answers = await Promise.all(
+    [ANA, BEN, "+15550100077"].map((handle) =>
+      raw("send_message", {
+        to: chatId(handle),
+        text: "hi",
+        request_id: handle,
+      }),
+    ),
+  );
+  const replies = await Promise.all(
+    [ANA, BEN, "+15550100077"].map((handle) =>
+      raw("reply", {
+        chat_id: chatId(handle),
+        text: "hi",
+        request_id: `reply-${handle}`,
+      }),
+    ),
+  );
+  for (const answer of [...answers, ...replies]) {
+    assert.ok(answer.isError);
+    assert.match(answer.text, /Chat not found/);
+    assert.deepEqual(answer, answers[0]);
+  }
+});
+
+test("sends count as calls, and a refused one says how to repeat it", async (t) => {
+  const { raw } = await start(t, {
+    ...SENDING,
+    LATA_REMOTE_CALLS_PER_HOUR: "1",
+  });
+  await raw("get_send_status", { send_id: "made-up" });
+  const args = { to: ANA, text: "hi", request_id: "1" };
+  const { isError, text } = await raw("send_message", args);
+  assert.ok(isError);
+  assert.match(text, /Too many calls.*Nothing was sent.*same request_id/);
+});
+
+test("turning sending off cancels what came through hilo, not from the Mac", async (t) => {
+  const { fixture } = setUp(t);
+  const outbox = new Outbox(fixture.outboxPath);
+  t.after(() => outbox.close());
+  const add = (isRemote: boolean) =>
+    outbox.add({
+      key: "a",
+      items: [{ target: { kind: "person", handle: ANA }, text: "MARKER" }],
+      isFree: true,
+      freePerHour: 10,
+      isRemote,
+    }).id;
+  const ids = [add(true), add(false)];
+  const { stderr } = spawnSync(process.execPath, ["src/remote.ts"], {
+    env: { ...process.env, ...fixture.env, LATA_ALLOW_CHATS: "all" },
+    encoding: "utf8",
+    input: "",
+  });
+  assert.match(stderr, /sending is off, so 1 texts were cancelled/);
+  assert.deepEqual(
+    ids.map((id) => outbox.get(id).items[0]?.state),
+    ["cancelled", "queued"],
+  );
+});
+
+test("stops cleanly when hilo stops it", async (t) => {
+  const { fixture } = setUp(t);
+  const child = spawn(process.execPath, ["src/remote.ts"], {
+    env: {
+      ...process.env,
+      ...fixture.env,
+      ...SENDING,
+      LATA_ALLOW_CHATS: "all",
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  t.after(() => child.kill("SIGKILL"));
+  let log = "";
+  for await (const chunk of child.stderr) {
+    log += chunk;
+    if (log.includes("ready for hilo")) break;
+  }
+  child.kill();
+  const [code, signal] = await once(child, "exit");
+  assert.deepEqual([code, signal], [0, null]);
+});
+
+test("stops with an error if its input can't be read", async (t) => {
+  const { fixture } = setUp(t);
+  const child = spawn(process.execPath, ["src/remote.ts"], {
+    env: { ...process.env, ...fixture.env, LATA_ALLOW_CHATS: "all" },
+    stdio: ["pipe", "ignore", "ignore"],
+  });
+  t.after(() => child.kill("SIGKILL"));
+  child.stdin.on("error", () => {});
+  child.stdin.write("x".repeat(300 * 1024));
+  const [code] = await once(child, "exit");
+  assert.equal(code, 1);
 });

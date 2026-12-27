@@ -1,9 +1,11 @@
-// Serves the read tools to hilo, which passes on requests from the internet.
+// Serves the read tools, and the send tools if the user turned them on, to hilo,
+// which passes on requests from the internet.
 // hilo starts this and holds the other end of stdin and stdout, so no other
 // program can connect.
 //
 // The process that sends these requests is exposed to strangers. Someone who
 // broke into it could send anything, so every limit is enforced here.
+import { existsSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
@@ -11,15 +13,19 @@ import { z } from "zod";
 import { loadConfig } from "./config.ts";
 import { createContext } from "./context.ts";
 import { LataError } from "./errors.ts";
+import { finisher } from "./finish.ts";
 import { takeAnswer, tellProgress } from "./phone/answer.ts";
 import { StoppedSends } from "./phone/stopped.ts";
-import { PhoneStore } from "./phone/store.ts";
-import { Outbox } from "./send/outbox.ts";
+import { createSends } from "./send/create.ts";
+import { sendWithMessages } from "./send/messages-app.ts";
+import type { SendStatus } from "./send/service.ts";
+import { SendWorker } from "./send/worker.ts";
 import {
   READ_INPUTS,
   type ReadResult,
   registerReadTools,
 } from "./tools/read-tools.ts";
+import { registerSendTools, SEND_INPUTS } from "./tools/send-tools.ts";
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -63,9 +69,11 @@ if (config.allowChats.length === 0 && !config.allowAllChats) {
 let calls: number[] = [];
 /** Logged once until a call is accepted, or refusals could fill the disk. */
 let refusing = false;
+/** hilo waits for lata to stop, but macOS doesn't wait long for hilo. */
+const FINISH_MS = 5000;
 
 /** Counts a call, or returns the reason to refuse it. */
-function countCall(): string | null {
+function countCall(tool: unknown): string | null {
   const now = performance.now();
   calls = calls.filter((time) => now - time < HOUR_MS);
   const [first] = calls;
@@ -73,7 +81,11 @@ function countCall(): string | null {
     const minutes = Math.ceil((first + HOUR_MS - now) / 60_000);
     if (!refusing) log("too many calls; refusing more for now");
     refusing = true;
-    return `Too many calls. Try again in ${minutes} minutes with the same cursor. No messages were skipped.`;
+    const advice =
+      typeof tool === "string" && Object.hasOwn(SEND_INPUTS, tool)
+        ? "Nothing was sent or cancelled by this call. To repeat a send, use the same request_id."
+        : "Use the same cursor then. No messages were skipped.";
+    return `Too many calls. Try again in ${minutes} minutes. ${advice}`;
   }
   refusing = false;
   calls.push(now);
@@ -143,7 +155,10 @@ const progress = new PublicMethod("approval/progress", PROGRESS_PER_MINUTE, {
 });
 
 const inputs = new Map<unknown, z.ZodType>(
-  Object.entries(READ_INPUTS).map(([name, shape]) => [name, z.object(shape)]),
+  Object.entries({
+    ...READ_INPUTS,
+    ...(config.sendEnabled ? SEND_INPUTS : {}),
+  }).map(([name, shape]) => [name, z.object(shape)]),
 );
 
 const context = createContext({ ...config, showUnknownSenders: false });
@@ -174,10 +189,73 @@ registerReadTools(server, context, {
   },
 });
 
+const { outbox, phones, service } = createSends(config, context, {
+  isRemote: true,
+});
+
+/** Says how a send is going, without its id or who it is for. */
+function describeSend({ state, reason, approval_push, counts }: SendStatus) {
+  const each = Object.entries(counts).map(
+    ([name, count]) => `${count} ${name}`,
+  );
+  const why = reason ? ` (${reason})` : "";
+  const push = approval_push ? `, notification ${approval_push}` : "";
+  return `${state}${why}, ${each.join(", ")}${push}`;
+}
+
+let worker: SendWorker | null = null;
+if (config.sendEnabled) {
+  registerSendTools(server, service, {
+    isRemote: true,
+    // An answer would come back through hilo, which can't be trusted with it.
+    // So the user is asked only on their phone, or approves on the Mac.
+    ask: async () => null,
+    respond: async (tool, run) => {
+      try {
+        const status = (await run()) as SendStatus;
+        log(`${tool}: ${describeSend(status)}`);
+        return { content: [{ type: "text", text: JSON.stringify(status) }] };
+      } catch (error) {
+        let message = "Internal error while sending. See the log on the Mac.";
+        if (error instanceof LataError) {
+          message = error.message;
+          // Not the message, which can name another send.
+          log(`${tool}: refused`);
+        } else {
+          const { name, code } = error as NodeJS.ErrnoException;
+          log(`${tool}: unexpected error (${name}, ${code ?? "no code"})`);
+        }
+        return { isError: true, content: [{ type: "text", text: message }] };
+      }
+    },
+  });
+  if (config.isOwnChatDb) {
+    worker = new SendWorker({
+      outbox,
+      chatDb: context.chatDb,
+      send: sendWithMessages,
+      config,
+      log,
+      isMain: true,
+    });
+    worker.start(process.stdin);
+  } else {
+    // Another database can't show what was sent. This also means that tests
+    // can never text anyone.
+    log("not sending, because LATA_CHAT_DB is another database");
+  }
+} else if (existsSync(config.outboxPath)) {
+  // Otherwise a client on the Mac could still send what is left.
+  try {
+    const count = outbox.cancelRemote();
+    if (count > 0) log(`sending is off, so ${count} texts were cancelled`);
+  } catch (error) {
+    log(`could not cancel what is left to send (${(error as Error).name})`);
+  }
+}
+
 // The page where the user checks what is waiting for approval gets it through
 // hilo, encrypted. This isn't a tool, and hilo offers agents only tools.
-const outbox = new Outbox(config.outboxPath);
-const phones = new PhoneStore(config.phonePath);
 const pairedPhone = () => phones.paired()?.credential.id ?? null;
 const approvalId = z.string().regex(/^[\w-]{43}$/);
 server.server.setRequestHandler(
@@ -241,10 +319,20 @@ server.server.setRequestHandler(
   },
 );
 
-server.server.onclose = () => fail("closed, because of unreadable input.");
-// hilo has stopped.
-process.stdin.once("end", () => process.exit());
-process.stdout.once("error", () => process.exit());
+// Lets the worker finish the text that it is sending, if that is quick. The next
+// lata finds out what became of it, but can't tell if Messages never got it.
+const finish = finisher(() => worker?.stop(), FINISH_MS);
+server.server.onclose = () => {
+  log("closed, because of unreadable input.");
+  finish(1);
+};
+// hilo has stopped, or is stopping lata. More than one of these can happen, and
+// each can repeat.
+process.stdin.on("end", () => finish());
+process.stdout.on("error", () => finish());
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => finish());
+}
 const transport = new StdioServerTransport(process.stdin, process.stdout, {
   maxBufferSize: MAX_INPUT_BYTES,
 });
@@ -269,7 +357,7 @@ transport.onmessage = (message: JSONRPCMessage) => {
     receive?.(message);
     return;
   }
-  const refusal = countCall();
+  const refusal = countCall(message.params?.name);
   if (refusal !== null) {
     const content = [{ type: "text", text: refusal }];
     const result = { isError: true, content };

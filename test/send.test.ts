@@ -31,9 +31,10 @@ import {
 } from "../src/send/service.ts";
 import { SendWorker } from "../src/send/worker.ts";
 import { registerSendTools } from "../src/tools/send-tools.ts";
+import { pairedPhone } from "./fake-phone.ts";
 import { Fixture } from "./fixtures/build-db.ts";
 
-// Nothing here can reach the real Messages app: a fake one writes what it is
+// Nothing here can reach a push service or the real Messages app: a fake one writes what it is
 // told to send to a synthetic database.
 
 const ANA = "+15550100001";
@@ -74,13 +75,19 @@ function setUp(t: TestContext, env: Record<string, string> = {}) {
   let clock = 0;
   const now = () => Date.now() + clock;
   const outbox = new Outbox(config.outboxPath, now);
+  const phones = new PhoneStore(config.phonePath);
+  /** What the fake push service was given. */
+  const pushes: object[] = [];
   const service = new SendService({
     outbox,
     policy,
     context,
     config,
-    phones: new PhoneStore(config.phonePath),
-    push: async () => assert.fail("No phone is paired"),
+    phones,
+    push: async (_, message) => {
+      pushes.push(message);
+      return "sent";
+    },
   });
 
   /** What the fake Messages was asked to send. */
@@ -127,13 +134,12 @@ function setUp(t: TestContext, env: Record<string, string> = {}) {
     gap: [number, number] = [0.001, 0.003],
     using = outbox,
     chatDb = context.chatDb,
-    approval = config.approval,
   ) => {
     const worker = new SendWorker({
       outbox: using,
       chatDb,
       send,
-      config: { ...config, approval, sendGapSeconds: gap },
+      config: { ...config, sendGapSeconds: gap },
       timing: {
         idleMs: 5,
         checkMs: 5,
@@ -172,6 +178,8 @@ function setUp(t: TestContext, env: Record<string, string> = {}) {
     context,
     recipients,
     outbox,
+    phones,
+    pushes,
     service,
     requests,
     replies,
@@ -181,6 +189,12 @@ function setUp(t: TestContext, env: Record<string, string> = {}) {
     submit,
     one: (to: string, text = "hello", key?: string, replaces?: string) =>
       submit([{ to, text }], key, replaces),
+    /** Replies in the chat with someone, or in the one with this chat_id. */
+    respond: (to: string, text = "hello", key?: string) => {
+      keys += 1;
+      const chat = to.startsWith("+") ? encodeChatId(`any;-;${to}`) : to;
+      return service.reply(key ?? `key-${keys}`, chat, text).id;
+    },
     /** Why a send waits. Then cancels it, because only one can wait. */
     held: (id: string) => {
       const { state, reason } = service.status(id);
@@ -203,45 +217,122 @@ const batch = (count: number) =>
     text: `text ${index}`,
   }));
 
-test("a recent text from someone known allows a reply", (t) => {
-  const { fixture, ana, one, service, held } = setUp(t);
-  assert.equal(held(one(ANA)), "approval");
+const REFUSED = /someone the user knows wrote recently/;
+
+test("a recent text from someone known allows one reply", (t) => {
+  const { fixture, ana, one, respond, service, held } = setUp(t);
+  assert.throws(() => respond(ANA), REFUSED);
   fixture.message({ text: "hi", ...ana, at: ago(8 * DAY_MS) });
-  assert.equal(held(one(ANA)), "approval");
+  assert.throws(() => respond(ANA), REFUSED);
   fixture.message({ text: "hi", ...ana, at: ago(6 * DAY_MS) });
-  assert.equal(service.status(one(ANA)).state, "queued");
-  const byChat = one(encodeChatId(`any;-;${ANA}`));
-  assert.equal(service.status(byChat).state, "queued");
-  assert.equal(service.status(byChat).texts[0]?.to, ANA);
+  const id = respond(ANA, "hello", "a");
+  assert.equal(service.status(id).state, "queued");
+  assert.equal(service.status(id).texts[0]?.to, ANA);
+  // Repeating the call finds the same one. Another reply is one too many.
+  assert.equal(respond(ANA, "hello", "a"), id);
+  assert.throws(() => respond(ANA, "more"), REFUSED);
+  // Anything else needs approval, whoever wrote.
+  assert.equal(held(one(ANA)), "approval");
+  fixture.message({ text: "and?", ...ana });
+  // The first reply is still on its way, and could be what answers this.
+  assert.throws(() => respond(ANA, "more"), REFUSED);
+  service.cancel(id);
+  assert.equal(service.status(respond(ANA, "more")).state, "queued");
+});
+
+test("a reply is only for a chat_id", (t) => {
+  const { fixture, ana, service } = setUp(t);
+  fixture.message({ text: "hi", ...ana });
+  assert.throws(() => service.reply("a", ANA, "hello"), /Not a chat_id/);
+});
+
+test("a reply that didn't go out leaves room for another", (t) => {
+  const { fixture, ana, respond, service, outbox } = setUp(t);
+  fixture.message({ text: "hi", ...ana });
+  service.cancel(respond(ANA));
+  respond(ANA);
+  const settle = (outcome: "failed" | "unconfirmed") => {
+    const item = outbox.claim("test", 0, 3) as Item;
+    const result = { outcome, service: "iMessage", guid: null };
+    outbox.settle(item, "test", result, 3);
+  };
+  settle("failed");
+  respond(ANA);
+  // This one may have gone out.
+  settle("unconfirmed");
+  assert.throws(() => respond(ANA), REFUSED);
+});
+
+test("no reply once the user has answered", (t) => {
+  const { fixture, ana, respond, service, change } = setUp(t);
+  fixture.message({ text: "hi", ...ana, at: ago(60_000) });
+  const mine = fixture.message({
+    text: "hello",
+    chat: ana.chat,
+    at: ago(30_000),
+    columns: { is_from_me: 1, is_sent: 1 },
+  });
+  assert.throws(() => respond(ANA), REFUSED);
+  // It never went out.
+  change(mine, { is_sent: 0, error: 22 });
+  assert.equal(service.status(respond(ANA)).state, "queued");
+});
+
+test("an answer by SMS counts for an iMessage", (t) => {
+  const { fixture, ana, respond } = setUp(t);
+  fixture.message({ text: "hi", ...ana, at: ago(60_000) });
+  const chat = fixture.chat({
+    identifier: ANA,
+    members: [ana.sender],
+    guid: `SMS;-;${ANA}`,
+  });
+  fixture.message({
+    text: "hello",
+    chat,
+    columns: { is_from_me: 1, is_sent: 1 },
+  });
+  assert.throws(() => respond(ANA), REFUSED);
 });
 
 test("the user's own texts and reactions don't allow a reply", (t) => {
-  const { fixture, ana, one, held } = setUp(t);
+  const { fixture, ana, respond } = setUp(t);
   const mine = fixture.message({
     text: "hi",
     chat: ana.chat,
     columns: { is_from_me: 1 },
   });
   fixture.reaction({ to: mine, ...ana });
-  assert.equal(held(one(ANA)), "approval");
+  assert.throws(() => respond(ANA), REFUSED);
 });
 
 test("a stranger's text never allows a reply, even if agents can read it", (t) => {
-  const { fixture, stranger, group, one, held } = setUp(t, {
+  const { fixture, stranger, group, respond } = setUp(t, {
     LATA_UNKNOWN_SENDERS: "show",
   });
   fixture.message({ text: "hi", ...stranger });
   fixture.message({ text: "hi", sender: stranger.sender, chat: group });
-  assert.equal(held(one(STRANGER)), "approval");
-  assert.equal(held(one(GROUP)), "approval");
+  assert.throws(() => respond(STRANGER), REFUSED);
+  assert.throws(() => respond(GROUP), REFUSED);
 });
 
 test("someone known who wrote in a group allows a reply to it", (t) => {
-  const { fixture, ana, group, one, service, held } = setUp(t);
+  const { fixture, ana, group, respond, service } = setUp(t);
   fixture.message({ text: "hi", sender: ana.sender, chat: group });
-  assert.equal(service.status(one(GROUP)).state, "queued");
+  assert.equal(service.status(respond(GROUP)).state, "queued");
   // It says nothing about texting them alone.
-  assert.equal(held(one(ANA)), "approval");
+  assert.throws(() => respond(ANA), REFUSED);
+});
+
+test("allowed recipients can get any number of texts, from any tool", (t) => {
+  const { recipients, submit, one, respond, service } = setUp(t);
+  recipients.allow(ANA);
+  recipients.allow(BEN);
+  const both = [
+    { to: ANA, text: "a" },
+    { to: BEN, text: "b" },
+  ];
+  const ids = [respond(ANA), respond(ANA), one(ANA), submit(both)];
+  for (const id of ids) assert.equal(service.status(id).state, "queued");
 });
 
 test("a conversation can start if everyone in it is allowed", (t) => {
@@ -269,7 +360,7 @@ test("one new recipient makes the whole batch wait", (t) => {
 });
 
 test("the user's chat lists apply to sending", (t) => {
-  const { fixture, ana, ben, one, held } = setUp(t, {
+  const { fixture, ana, ben, one, respond, held } = setUp(t, {
     LATA_DENY_CHATS: ANA,
     LATA_ALLOW_CHATS: STRANGER,
   });
@@ -278,7 +369,8 @@ test("the user's chat lists apply to sending", (t) => {
   assert.throws(() => one(ANA), /doesn't allow/);
   assert.throws(() => one(encodeChatId(`any;-;${ANA}`)), /Chat not found/);
   assert.throws(() => one(GROUP), /Chat not found/);
-  // Not readable, so a text there can't be what allows a reply.
+  // Not readable, so there is no replying there.
+  assert.throws(() => respond(BEN), /Chat not found/);
   assert.equal(held(one(BEN)), "approval");
 });
 
@@ -903,63 +995,19 @@ test("a send can take the place of the one waiting, but only by its id", async (
   assert.equal(service.status(free.id).state, "queued");
 });
 
-test("a text to the user that can't go out is dropped, and can be sent later", async (t) => {
-  const { service, work, replies, notices, reply } = setUpPhone(t);
-  const { send } = await setUpTools(t, service);
-  work();
-  replies.push({ answer: "not_permitted", row: null });
-  const failed = await send("a");
-  assert.equal(failed.state, "waiting_for_approval");
-  assert.equal(failed.approval_text, "failed");
-  assert.equal(failed.approval_text_problem, "not_permitted");
-  assert.match(failed.help, /couldn't text the user.*Automation/);
-  // Nothing tries again by itself, and there is nothing to answer.
-  reply("c");
-  await aWhile();
-  assert.equal(notices().length, 1);
-  assert.equal(service.status(failed.send_id).state, "waiting_for_approval");
-  const again = await send("a");
-  assert.equal(again.send_id, failed.send_id);
-  assert.equal(again.approval_text, "sent");
-  assert.match(again.help, /has texted the user/);
-  assert.equal(notices().length, 2);
-  await send("a");
-  assert.equal(notices().length, 2);
-  // The code in the text that failed is no longer good.
-  reply(notices()[0]?.code ?? "");
-  await aWhile();
-  assert.equal(service.status(again.send_id).state, "waiting_for_approval");
-  reply(notices()[1]?.code ?? "");
-  while (service.status(again.send_id).state !== "finished") {
-    await setImmediate();
-  }
-});
-
-test("texts to the user that failed don't use up the limit", async (t) => {
-  const { service, work, replies } = setUpPhone(t);
-  const { send } = await setUpTools(t, service);
-  work();
-  for (let i = 0; i < 6; i++) {
-    replies.push({ answer: "not_permitted", row: null });
-    const failed = await send("a");
-    assert.equal(failed.approval_text_problem, "not_permitted");
-  }
-  assert.equal((await send("a")).approval_text, "sent");
-});
-
 test("approving something that was paused sends it", async (t) => {
-  const { service, submit, work, ask, reply } = setUpPhone(t);
+  const { service, submit, work } = setUp(t);
   work();
   const id = submit(batch(2));
-  const { code } = await ask(id);
   service.pause(id);
-  reply(code);
+  service.approve(id);
   while (service.status(id).state !== "finished") await setImmediate();
   assert.deepEqual(service.status(id).counts, { delivered: 2 });
 });
 
 test("a repeated call asks the user if the first one couldn't", async (t) => {
-  const { service, work, notices } = setUpPhone(t);
+  const { service, work, phones, pushes } = setUp(t);
+  pairedPhone(phones);
   const { user, send } = await setUpTools(t, service);
   work();
   const preview = service.preview.bind(service);
@@ -975,18 +1023,19 @@ test("a repeated call asks the user if the first one couldn't", async (t) => {
   user.answer = () => new Promise((resolve) => (answer = resolve));
   const asking = send("a");
   while (user.questions.length === 0) await setImmediate();
-  assert.equal((await send("a")).approval_text, undefined);
+  assert.equal((await send("a")).approval_push, undefined);
   assert.equal(user.questions.length, 1);
-  assert.equal(notices().length, 0);
+  assert.equal(pushes.length, 0);
   answer(null);
-  assert.equal((await asking).approval_text, "sent");
+  assert.equal((await asking).approval_push, "sent");
   await send("a");
   assert.equal(user.questions.length, 1);
-  assert.equal(notices().length, 1);
-  // After a restart, it still knows that the user was texted.
+  assert.equal(pushes.length, 1);
+  // After a restart, it still knows that the phone was notified.
   const restarted = await setUpTools(t, service);
   await restarted.send("a");
   assert.equal(restarted.user.questions.length, 0);
+  assert.equal(pushes.length, 1);
 });
 
 test("a group gets no text if someone joined after the user saw it", async (t) => {
@@ -1047,20 +1096,11 @@ test("a group whose members weren't recorded gets no text", async (t) => {
   assert.ok(outbox.get(one(BEN)).waiting);
 });
 
-test("agents can't text the user what looks like an answer", (t) => {
-  const { fixture, ana, one, held } = setUp(t);
-  fixture.message({
-    text: "hi",
-    ...ana,
-    columns: { destination_caller_id: ME },
-  });
-  for (const text of ["c", " C ", "123456"]) {
-    assert.throws(() => one(ME, text), /looks like an answer/);
+test("the user's own number is like any other", (t) => {
+  const { one, held } = setUp(t);
+  for (const text of ["hello", "c", "123456"]) {
+    assert.equal(held(one("+15550100050", text)), "approval");
   }
-  for (const text of ["call", "12345", "1234567"]) {
-    assert.equal(held(one(ME, text)), "approval");
-  }
-  assert.ok(one(ANA, "c"));
 });
 
 test("denying a chat by its id also covers the person's number", (t) => {
@@ -1269,6 +1309,19 @@ test("cancelling a failing text also stops its fallback", async (t) => {
   assert.equal(requests.length, 1);
 });
 
+test("resuming what was cancelled doesn't bring back its fallback", async (t) => {
+  const { service, one, work, requests, replies } = setUp(t);
+  replies.push({ row: {}, later: { error: 22 } });
+  const id = one(ANA);
+  service.approve(id);
+  work();
+  while (requests.length === 0) await setImmediate();
+  service.cancel(id);
+  service.resume(id);
+  assert.deepEqual((await service.wait(id, 2000)).counts, { failed: 1 });
+  assert.equal(requests.length, 1);
+});
+
 test("a busy database only delays a text", async (t) => {
   const { config, service, one, work, outbox } = setUp(t);
   let busy = 2;
@@ -1341,56 +1394,7 @@ test("reading tools don't call a delivered message failed", async (t) => {
   );
 });
 
-const ME = "+15550100050";
-const MY_EMAIL = "me@example.com";
-const PHONE = {
-  LATA_NOTIFY: ME,
-  LATA_HILO_HOST: "mac.example.com",
-  LATA_APPROVAL_PAGE: "https://page.example.com/",
-};
-const NOTICE =
-  /^lata: an agent wants to send (a text|\d+ texts)\.(?: This replaces the last request\.)?(?: Approving this also allows \d+ more texts? without asking\.)? Reply (\d{6}) to approve, or c to cancel\.\nhttps:\/\/page\.example\.com\/#1\/mac\.example\.com\/([\w-]{43})\/([\w-]{43})$/;
-
-/** Like setUp, with a user who can be asked by text. */
-function setUpPhone(t: TestContext, env: Record<string, string> = {}) {
-  const all = setUp(t, { ...PHONE, ...env });
-  const { fixture, requests, service } = all;
-  const me = fixture.handle(ME);
-  const chat = fixture.chat({ identifier: ME, members: [me] });
-  const notices = () =>
-    requests.flatMap(({ text }) => {
-      const match = NOTICE.exec(text);
-      return match
-        ? [{ code: match[2] ?? "", id: match[3] ?? "", key: match[4] ?? "" }]
-        : [];
-    });
-  return {
-    ...all,
-    me,
-    chat,
-    notices,
-    /** Asks by text, and waits until Messages has the text. */
-    ask: async (id: string) => {
-      const count = notices().length;
-      service.askByText(id);
-      while (notices().length === count) await setImmediate();
-      const notice = notices().at(-1);
-      assert.ok(notice);
-      return notice;
-    },
-    /** Something the user wrote on the phone. */
-    reply: (text: string, columns: Columns = {}, at?: string) =>
-      fixture.message({
-        text,
-        chat,
-        sender: me,
-        ...(at && { at }),
-        columns: { is_from_me: 1, is_sent: 1, ...columns },
-      }),
-  };
-}
-
-/** Long enough for a worker to look for replies many times. */
+/** Long enough for a worker to look for something to do many times. */
 const aWhile = () => new Promise((resolve) => setTimeout(resolve, 80));
 
 /** Opens it as the page does. */
@@ -1411,76 +1415,24 @@ async function unseal(sealed: Uint8Array, key: string) {
   return JSON.parse(new TextDecoder().decode(opened));
 }
 
-test("an agent learns that the user was texted, but not the code", async (t) => {
-  const { service, work, notices } = setUpPhone(t);
-  const server = new McpServer({ name: "lata-test", version: "0.0.0" });
-  registerSendTools(server, service, {
-    respond: async (_, run) => ({
-      content: [{ type: "text", text: JSON.stringify(await run()) }],
-    }),
-    ask: async () => null,
-  });
-  const client = new Client({ name: "lata-test", version: "0.0.0" });
-  const [near, far] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(near), client.connect(far)]);
-  t.after(() => client.close());
-  work();
-  const result = await client.callTool({
-    name: "send_message",
-    arguments: { to: STRANGER, text: "hello", request_id: "a" },
-  });
-  while (notices().length === 0) await setImmediate();
-  const [notice] = notices();
-  const [content] = result.content as { text: string }[];
-  const status = JSON.parse(content?.text ?? "");
-  assert.equal(status.approval_text, "sent");
-  assert.match(status.help, /lata has texted the user/);
-  for (const secret of [notice?.code, notice?.id, notice?.key]) {
-    assert.ok(secret && !content?.text.includes(secret));
-  }
-});
-
-test("a code approves only its own batch", async (t) => {
-  const { service, submit, work, ask, reply, requests, outbox } = setUpPhone(t);
-  work();
-  const first = submit(batch(2));
-  const one = await ask(first);
-  assert.equal(service.status(first).approval_text, "sent");
-  assert.ok(outbox.sealed(one.id));
-  const second = submit([{ to: STRANGER, text: "hi" }], undefined, first);
-  assert.deepEqual(service.status(first).counts, { cancelled: 2 });
-  // Once settled, what the page showed is gone.
-  assert.equal(outbox.sealed(one.id), null);
-  const two = await ask(second);
-  assert.notEqual(one.code, two.code);
-  assert.match(requests.at(-1)?.text ?? "", /This replaces the last request/);
-  reply(one.code);
-  await aWhile();
-  assert.equal(service.status(second).state, "waiting_for_approval");
-  reply(two.code);
-  while (service.status(second).state !== "finished") await setImmediate();
-  assert.deepEqual(service.status(second).counts, { delivered: 1 });
-  // Two that ask, the text itself, and an answer to each reply.
-  assert.equal(requests.length, 5);
-});
-
-test("the page can open what is waiting, and nothing else fits its link", async (t) => {
-  const { submit, work, ask, outbox } = setUpPhone(t);
-  work();
+test("the page can open what is waiting, and nothing else fits its key", async (t) => {
+  const { submit, service, outbox, phones, pushes } = setUp(t);
+  const { credential } = pairedPhone(phones);
   const id = submit([
     { to: ANA, text: "one\ntwo 👋" },
     { to: STRANGER, text: "hi" },
     { to: GROUP, text: "all" },
   ]);
-  const notice = await ask(id);
-  const sealed = outbox.sealed(notice.id);
+  await service.askOnPhone(id);
+  const push = pushes[0] as { id: string; key: string };
+  const sealed = outbox.sealed(push.id, () => credential);
   assert.ok(sealed);
   const hash = await crypto.subtle.digest("SHA-256", Uint8Array.from(sealed));
-  assert.equal(Buffer.from(hash).toString("base64url"), notice.id);
-  const { code, expires_at, texts } = await unseal(sealed, notice.key);
-  assert.equal(code, notice.code);
+  assert.equal(Buffer.from(hash).toString("base64url"), push.id);
+  const { expires_at, texts, ...rest } = await unseal(sealed, push.key);
   assert.ok(Date.parse(expires_at) > Date.now());
   // The page depends on exactly this. Changing it needs a new format version.
+  assert.deepEqual(rest, { credential });
   const ana = { name: "Ana Example", handle: ANA };
   const stranger = { name: null, handle: STRANGER };
   const members = [ana, { name: "Ben Example", handle: BEN }, stranger];
@@ -1496,575 +1448,700 @@ test("the page can open what is waiting, and nothing else fits its link", async 
 
   const changed = Uint8Array.from(sealed);
   changed[20] = (changed[20] ?? 0) ^ 1;
-  await assert.rejects(unseal(changed, notice.key));
-  const other = seal({ code: "", expires_at: "", texts: [] });
+  await assert.rejects(unseal(changed, push.key));
+  const other = seal({ credential: "", expires_at: "", texts: [] });
   await assert.rejects(unseal(sealed, other.key));
 });
 
-test("only the user's own new iMessage counts as a reply", async (t) => {
-  const { service, submit, work, ask, reply, fixture, ana, group, me } =
-    setUpPhone(t);
-  work();
-  const id = submit(batch(2));
-  reply("c");
-  const { code } = await ask(id);
-  // As a faked sender would look.
-  reply(code, { is_from_me: 0, service: "SMS" });
-  reply("c", { is_from_me: 0, service: "SMS" });
-  reply(code, { service: "SMS" });
-  reply(code, { schedule_type: 2 });
-  reply("c", {}, ago(DAY_MS));
-  reply(`${code}0`);
-  reply(`ok ${code}`);
-  reply(code === "111111" ? "222222" : "111111");
-  reply("cancel");
-  for (const chat of [ana.chat, group]) {
-    fixture.message({ text: code, chat, columns: { is_from_me: 1 } });
+test("texts to the user from an earlier version never go out", async (t) => {
+  const { config, outbox, service, one, work, requests, recipients } = setUp(t);
+  const waiting = one(STRANGER);
+  outbox.close();
+  const db = new DatabaseSync(config.outboxPath);
+  db.exec(`
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE approval (
+      request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE,
+      notice_id TEXT NOT NULL REFERENCES request (id) ON DELETE CASCADE,
+      code TEXT NOT NULL UNIQUE, sealed_id TEXT NOT NULL UNIQUE,
+      sealed BLOB NOT NULL) STRICT;`);
+  const later = Date.now() + DAY_MS;
+  for (const [id, kind, state, baseline] of [
+    ["n1", "notice", "queued", null],
+    ["n2", "notice", "sending", null],
+    ["n3", "notice", "sending", 1],
+    ["n4", "answer", "queued", null],
+  ] as const) {
+    db.prepare(
+      `INSERT INTO request (id, key, fingerprint, created_at, expires_at)
+       VALUES (?, ?, '', ?, ?)`,
+    ).run(id, id, Date.now(), later);
+    db.prepare(
+      `INSERT INTO item (request_id, kind, target, text, state, baseline, touched_at)
+       VALUES (?, ?, ?, 'MARKER', ?, ?, 0)`,
+    ).run(id, kind, STRANGER, state, baseline);
   }
-  fixture.message({ text: code, chat: ana.chat, sender: me });
-  await aWhile();
-  assert.equal(service.status(id).state, "waiting_for_approval");
-  reply(` ${code}\n`);
-  while (service.status(id).state !== "finished") await setImmediate();
-  assert.deepEqual(service.status(id).counts, { delivered: 2 });
-});
-
-test("c cancels what is waiting, and nothing approved or asked later", async (t) => {
-  const { service, submit, work, ask, reply, one, requests } = setUpPhone(t);
-  work();
-  const approved = submit(batch(3));
-  const { code } = await ask(approved);
-  reply(code);
-  while (service.status(approved).reason) await setImmediate();
-  const asked = one(ANA);
-  await ask(asked);
-  reply("C");
-  while (service.status(asked).state !== "finished") await setImmediate();
-  assert.deepEqual(service.status(asked).counts, { cancelled: 1 });
-  const later = one(STRANGER);
-  const notice = await ask(later);
-  await aWhile();
-  assert.equal(service.status(later).state, "waiting_for_approval");
-  reply(notice.code);
-  while (service.status(later).state !== "finished") await setImmediate();
-  while (service.status(approved).state !== "finished") await setImmediate();
-  assert.deepEqual(service.status(approved).counts, { delivered: 3 });
-  // Three that ask, four texts, and an answer to each reply.
-  assert.equal(requests.length, 10);
-});
-
-test("a c meant for an earlier request never cancels its replacement", async (t) => {
-  const { service, one, work, reply, replies, requests, outbox } =
-    setUpPhone(t);
-  const first = one(ANA);
-  service.askByText(first);
-  const second = one(STRANGER, "hi", undefined, first);
-  // Messages has the text, but no result yet, so lata hasn't found it.
-  replies.push({ row: null });
-  work();
-  service.askByText(second);
-  while (!outbox.approvals()[0]?.isSending) await setImmediate();
-  while (requests.length === 0) await setImmediate();
-  reply("c");
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  assert.equal(service.status(second).approval_text, "pending");
-  assert.equal(service.status(second).state, "waiting_for_approval");
-  // The text may have arrived after all, so now it counts.
-  while (service.status(second).state !== "finished") await setImmediate();
-  assert.deepEqual(service.status(second).counts, { cancelled: 1 });
-});
-
-test("a c that syncs late counts by when it was written", async (t) => {
-  const { service, one, work, ask, reply } = setUpPhone(t);
-  work();
-  const id = one(ANA);
-  const { code } = await ask(id);
-  reply("c", {}, ago(5000));
-  await aWhile();
-  assert.equal(service.status(id).state, "waiting_for_approval");
-  // The phone's clock can be behind, and a code can only mean this one.
-  reply(code, {}, ago(5000));
-  while (service.status(id).state !== "finished") await setImmediate();
-  assert.deepEqual(service.status(id).counts, { delivered: 1 });
-});
-
-test("lata answers each reply once", async (t) => {
-  const { config, service, submit, one, work, ask, reply, requests } =
-    setUpPhone(t);
-  const other = new Outbox(config.outboxPath);
-  t.after(() => other.close());
-  work();
-  work(undefined, other);
-  const answers = () =>
-    requests.flatMap(({ text, target, service }) => {
-      if (!text.startsWith("lata: ") || NOTICE.test(text)) return [];
-      assert.deepEqual(target, { kind: "person", handle: ME });
-      assert.equal(service, "iMessage");
-      return [text];
-    });
-  const expected: string[] = [];
-  const answered = async (text: string) => {
-    expected.push(text);
-    while (answers().length < expected.length) await setImmediate();
-    await aWhile();
-    assert.deepEqual(answers(), expected);
-  };
-  const unmatched =
-    "lata: that doesn't match what is waiting for approval, so nothing changed.";
-  const nothing = "lata: nothing is waiting for approval, so nothing changed.";
-
-  const first = submit(batch(2));
-  const { code } = await ask(first);
-  reply("thanks");
-  reply(code === "111111" ? "222222" : "111111");
-  await answered(unmatched);
-  reply(code);
-  await answered("lata: approved. Sending 2 texts.");
-  // It goes first, and doesn't count as one of the user's texts.
-  assert.match(requests.at(-3)?.text ?? "", /^lata: approved/);
-  assert.deepEqual(service.status(first).counts, { delivered: 2 });
-  assert.deepEqual(service.open(), []);
-  reply(code);
-  await answered(nothing);
-
-  const second = one(STRANGER);
-  await ask(second);
-  // Written before the latest text, so it was about something else.
-  reply("c", {}, ago(5000));
-  await answered(unmatched);
-  reply("c");
-  await answered("lata: cancelled 1 text. Nothing was sent.");
-  assert.deepEqual(service.status(second).counts, { cancelled: 1 });
-  reply("C");
-  await answered(nothing);
-});
-
-test("an answer has no fallback, and an old message gets none", async (t) => {
-  const { service, one, work, ask, reply, requests, replies } = setUpPhone(t);
-  work();
-  const id = one(STRANGER);
-  await ask(id);
-  // iCloud can add an old message at any time.
-  reply("c", {}, ago(DAY_MS));
-  await aWhile();
-  assert.equal(requests.length, 1);
-  replies.push(FAILED);
-  reply("c");
-  while (requests.length < 2) await setImmediate();
-  await aWhile();
-  assert.deepEqual(
-    requests.map(({ service }) => service),
-    ["iMessage", "iMessage"],
+  db.prepare("INSERT INTO approval VALUES (?, 'n1', '1', '1', x'00')").run(
+    waiting,
   );
-  assert.deepEqual(service.status(id).counts, { cancelled: 1 });
-});
-
-test("a reply counts in a chat with any of the user's own addresses", async (t) => {
-  const { fixture, ana, service, one, work, ask } = setUpPhone(t);
-  fixture.message({
-    text: "hi",
-    ...ana,
-    at: ago(9 * DAY_MS),
-    columns: { destination_caller_id: MY_EMAIL },
-  });
-  const mine = fixture.handle(MY_EMAIL);
-  const chat = fixture.chat({ identifier: MY_EMAIL, members: [mine] });
   work();
-  const id = one(STRANGER);
-  const { code } = await ask(id);
-  fixture.message({ text: code, chat, columns: { is_from_me: 1 } });
-  while (service.status(id).state !== "finished") await setImmediate();
-  assert.deepEqual(service.status(id).counts, { delivered: 1 });
+  await aWhile();
+  assert.deepEqual(requests, []);
+  const left = db
+    .prepare(
+      "SELECT count(*) AS n FROM item WHERE kind IN ('notice', 'answer')",
+    )
+    .get();
+  assert.equal(left?.n, 0);
+  assert.equal(db.prepare("SELECT 1 FROM approval").get(), undefined);
+  db.close();
+  // What they were about can still be approved, and others still go out.
+  assert.equal(service.status(waiting).state, "waiting_for_approval");
+  service.approve(waiting);
+  recipients.allow(ANA);
+  assert.equal((await service.wait(one(ANA), 2000)).state, "finished");
+  assert.equal((await service.wait(waiting, 2000)).state, "finished");
+  assert.equal(requests.length, 2);
 });
 
-/** Adds a second address of the user's, last used this long ago. */
-function secondAddress(
-  { fixture, ana }: Pick<ReturnType<typeof setUpPhone>, "fixture" | "ana">,
-  lastUsedMs: number,
-) {
-  fixture.message({
-    text: "hi",
-    ...ana,
-    at: ago(lastUsedMs),
-    columns: { destination_caller_id: MY_EMAIL },
+test("the address of the approval page is checked", () => {
+  const page = (url: string) =>
+    loadConfig({ LATA_APPROVAL_PAGE: url }).approvalPage;
+  assert.equal(page("https://page.example.com"), "https://page.example.com/");
+  for (const url of ["http://page.example.com/", "https://a.example/#x"]) {
+    assert.throws(() => page(url), /LATA_APPROVAL_PAGE/);
+  }
+});
+
+/** The same outbox and settings, as seen by agents that come through hilo. */
+function remoteSide({ config, context, outbox }: ReturnType<typeof setUp>) {
+  return new SendService({
+    outbox,
+    policy: new SendPolicy(
+      config,
+      context,
+      new Recipients(config),
+      config.remoteHistoryDays,
+    ),
+    context,
+    config,
+    phones: new PhoneStore(config.phonePath),
+    push: async () => assert.fail("No phone is paired"),
+    isRemote: true,
   });
-  const sender = fixture.handle(MY_EMAIL);
-  const chat = fixture.chat({ identifier: MY_EMAIL, members: [sender] });
-  /** What Messages stores when the user texts from there to the other one. */
-  return (text: string, columns: Columns = {}, at?: string) =>
+}
+
+test("remote agents can't reach a request from the Mac", (t) => {
+  const all = setUp(t);
+  const remote = remoteSide(all);
+  const id = all.one(BEN, "hello", "a");
+  for (const use of ["status", "preview", "cancel", "approve"] as const) {
+    assert.throws(() => remote[use](id), /No send has that send_id/, use);
+  }
+  const submit = (key: string, replaces?: string) =>
+    remote.submit(key, [{ to: BEN, text: "hello" }], replaces).id;
+  // Not even with the same request_id and text.
+  assert.throws(() => submit("a"), /something else is waiting/);
+  assert.throws(() => submit("b", id), /isn't waiting for approval/);
+  assert.equal(all.service.status(id).state, "waiting_for_approval");
+  all.service.cancel(id);
+  assert.notEqual(submit("a"), id);
+});
+
+test("the Mac can manage a remote request, and remote agents their own", (t) => {
+  const all = setUp(t);
+  const remote = remoteSide(all);
+  const submit = (key: string, replaces?: string) =>
+    remote.submit(key, [{ to: BEN, text: key }], replaces).id;
+  const first = submit("a");
+  assert.equal(submit("a"), first);
+  assert.throws(() => submit("b"), new RegExp(`send_id ${first}`));
+  const second = submit("b", first);
+  assert.deepEqual(remote.status(first).counts, { cancelled: 1 });
+
+  assert.throws(() => all.one(ANA), new RegExp(`send_id ${second}`));
+  const third = all.one(ANA, "hello", undefined, second);
+  assert.deepEqual(remote.status(second).counts, { cancelled: 1 });
+  all.service.cancel(third);
+  const fourth = submit("c");
+  all.service.approve(fourth);
+  assert.equal(remote.status(fourth).state, "queued");
+});
+
+test("the hourly limit covers the Mac and remote agents together", (t) => {
+  const all = setUp(t, { LATA_SEND_PER_HOUR: "2" });
+  const remote = remoteSide(all);
+  all.recipients.allow(ANA);
+  all.one(ANA);
+  const submit = (key: string) =>
+    remote.status(remote.submit(key, [{ to: ANA, text: key }]).id);
+  assert.equal(submit("a").state, "queued");
+  assert.equal(submit("b").reason, "hourly_limit");
+});
+
+test("requests in an earlier version's outbox count as the Mac's", (t) => {
+  const all = setUp(t);
+  const id = all.one(BEN);
+  all.outbox.close();
+  const db = new DatabaseSync(all.config.outboxPath);
+  db.exec("DROP TABLE remote");
+  db.close();
+  assert.equal(all.service.status(id).state, "waiting_for_approval");
+  assert.throws(() => remoteSide(all).status(id), /No send has/);
+});
+
+test("logs what became of each text, without what it said", async (t) => {
+  const { one, recipients, outbox, context, config, fixture } = setUp(t);
+  recipients.allow(ANA);
+  one(ANA, "MARKER");
+  const lines: string[] = [];
+  let count = 0;
+  const worker = new SendWorker({
+    outbox,
+    chatDb: context.chatDb,
+    send: async ({ text, service }) => {
+      count += 1;
+      if (count === 1) return "not_permitted";
+      fixture.message({
+        text,
+        chat: 1,
+        columns: { is_from_me: 1, service, is_sent: 1, is_delivered: 1 },
+      });
+      return "asked";
+    },
+    config: { ...config, sendGapSeconds: [0.001, 0.001] },
+    timing: { idleMs: 5, checkMs: 5, resultMs: 150, problemMs: 20 },
+    log: (line) => lines.push(line),
+  });
+  worker.start(new PassThrough());
+  const until = async (length: number) => {
+    while (lines.length < length) await new Promise((r) => setTimeout(r, 5));
+  };
+  await until(1);
+  one(ANA, "MARKER 2");
+  await until(2);
+  await worker.stop();
+  assert.deepEqual(lines, [
+    "a text was not sent (not_permitted)",
+    "a text: delivered (iMessage)",
+  ]);
+});
+
+test("repeating a send still finds it once the chat is too old to read", (t) => {
+  const all = setUp(t);
+  const remote = remoteSide(all);
+  const { fixture, ana, ben } = all;
+  const chat = (handle: string) => encodeChatId(`any;-;${handle}`);
+  fixture.message({ text: "old", ...ben, at: ago(8 * DAY_MS) });
+  fixture.message({ text: "hi", ...ana, at: ago(6 * DAY_MS) });
+  const reply = () => remote.reply("a", chat(ANA), "hello").id;
+  const first = reply();
+  fixture.db
+    .prepare("UPDATE message SET date = date - ?")
+    .run(3 * DAY_MS * 1_000_000);
+  assert.equal(reply(), first);
+  // A used request_id doesn't tell a quiet chat from a missing one.
+  for (const other of [BEN, "+15550100077"]) {
+    assert.throws(
+      () => remote.reply("a", chat(other), "hello"),
+      /already used for different texts/,
+    );
+    assert.throws(() => remote.reply("b", chat(other), "hi"), /Chat not found/);
+  }
+});
+
+test("the main process takes the job of sending, until it stops", (t) => {
+  const { outbox, pass } = setUp(t);
+  assert.ok(outbox.takeJob("a", false));
+  assert.ok(!outbox.takeJob("b", false));
+  assert.ok(outbox.takeJob("main", true));
+  assert.ok(!outbox.takeJob("a", false));
+  pass(10_000);
+  assert.ok(outbox.takeJob("main", true));
+  pass(10_000);
+  assert.ok(!outbox.takeJob("a", false));
+  // It crashed, or stopped properly.
+  pass(6000);
+  assert.ok(outbox.takeJob("a", false));
+  outbox.leaveJob("b");
+  assert.ok(!outbox.takeJob("b", false));
+  outbox.leaveJob("a");
+  assert.ok(outbox.takeJob("b", false));
+  // A clock set back doesn't leave nobody sending.
+  pass(-DAY_MS);
+  assert.ok(outbox.takeJob("a", false));
+});
+
+/** A worker with its own way to send, for tests with more than one. */
+function startWorker(
+  t: TestContext,
+  { outbox, context, config }: ReturnType<typeof setUp>,
+  options: Partial<ConstructorParameters<typeof SendWorker>[0]>,
+) {
+  const worker = new SendWorker({
+    outbox,
+    chatDb: context.chatDb,
+    send: async () => assert.fail("Not this one's job"),
+    config: { ...config, sendGapSeconds: [0.001, 0.001] },
+    timing: { idleMs: 5, checkMs: 5, resultMs: 150, problemMs: 20 },
+    ...options,
+  });
+  worker.start(new PassThrough());
+  t.after(() => worker.stop());
+  return worker;
+}
+
+test("a lata that isn't allowed to send doesn't stop the one that is", async (t) => {
+  const all = setUp(t);
+  const { fixture, recipients, one, service } = all;
+  recipients.allow(ANA);
+  const main = startWorker(t, all, {
+    isMain: true,
+    send: async ({ text, service }) => {
+      fixture.message({
+        text,
+        chat: all.ana.chat,
+        columns: { is_from_me: 1, service, is_sent: 1, is_delivered: 1 },
+      });
+      return "asked";
+    },
+  });
+  await aWhile();
+  let asked = 0;
+  startWorker(t, all, {
+    send: async () => {
+      asked += 1;
+      return "not_permitted";
+    },
+  });
+  const first = await service.wait(one(ANA), 2000);
+  assert.deepEqual(first.counts, { delivered: 1 });
+  assert.equal(asked, 0);
+  // Once the main one stops, the other takes over.
+  await main.stop();
+  const second = await service.wait(one(ANA, "again"), 2000);
+  assert.equal(second.reason, "not_permitted");
+  assert.equal(asked, 1);
+});
+
+test("an interrupted text that failed isn't tried by SMS later", async (t) => {
+  const all = setUp(t);
+  const { fixture, service, outbox, work, requests, pass } = all;
+  const interrupt = (failedBy: string, text: string) => {
+    const id = all.one(ANA, text);
+    service.approve(id);
+    const item = outbox.claim("gone", 0, 3) as Item;
+    const row = fixture.db.prepare("SELECT max(ROWID) AS id FROM message");
+    outbox.begin(item, "gone", Number(row.get()?.id ?? 0), 0);
     fixture.message({
       text,
-      chat,
-      sender,
-      ...(at && { at }),
-      columns: { destination_caller_id: ME, ...columns },
+      chat: all.ana.chat,
+      columns: { is_from_me: 1, service: failedBy, error: 22 },
     });
-}
-
-test("a reply counts even if Messages has only the received copy", async (t) => {
-  const all = setUpPhone(t);
-  const { service, one, work, ask, requests } = all;
-  const receive = secondAddress(all, 9 * DAY_MS);
-  work();
-  const first = one(STRANGER);
-  const { code } = await ask(first);
-  receive(code);
-  while (service.status(first).state !== "finished") await setImmediate();
-  assert.deepEqual(service.status(first).counts, { delivered: 1 });
-  const second = one(ANA);
-  await ask(second);
-  receive("c");
-  while (service.status(second).state !== "finished") await setImmediate();
-  assert.deepEqual(service.status(second).counts, { cancelled: 1 });
-  await aWhile();
-  // Two that ask, one text, and an answer to each reply.
-  assert.equal(requests.length, 5);
-});
-
-test("a received copy counts only from the user, by iMessage", async (t) => {
-  const all = setUpPhone(t);
-  const { fixture, ana, me, chat, service, one, work, ask, requests } = all;
-  const receive = secondAddress(all, 9 * DAY_MS);
-  work();
-  const id = one(STRANGER);
-  const { code } = await ask(id);
-  for (const text of [code, "c"]) {
-    receive(text, { service: "SMS" });
-    receive(text, { service: "RCS" });
-    receive(text, {}, ago(DAY_MS));
-    // Someone else, in their own chat, and somehow in the user's.
-    const columns = { destination_caller_id: ME };
-    fixture.message({ text, ...ana, columns });
-    fixture.message({ text, chat, sender: ana.sender, columns });
-    fixture.message({ text, chat: ana.chat, sender: me, columns });
-  }
-  await aWhile();
-  assert.equal(service.status(id).state, "waiting_for_approval");
-  assert.equal(requests.length, 1);
-});
-
-test("an address the user no longer uses can't approve", async (t) => {
-  const all = setUpPhone(t);
-  const { service, one, work, ask, requests } = all;
-  const receive = secondAddress(all, 31 * DAY_MS);
-  work();
-  const id = one(STRANGER);
-  const { code } = await ask(id);
-  receive(code);
-  await aWhile();
-  assert.equal(service.status(id).state, "waiting_for_approval");
-  assert.equal(requests.length, 1);
-});
-
-for (const isSentFirst of [true, false]) {
-  test(`both copies of a reply count once, ${isSentFirst ? "sent" : "received"} first`, async (t) => {
-    const all = setUpPhone(t);
-    const { config, service, one, work, ask, reply, requests } = all;
-    const other = new Outbox(config.outboxPath);
-    t.after(() => other.close());
-    const receive = secondAddress(all, 9 * DAY_MS);
-    work();
-    work(undefined, other);
-    const [early, late] = isSentFirst ? [reply, receive] : [receive, reply];
-    for (const isCancel of [false, true]) {
-      const before = requests.length;
-      const id = one(STRANGER, `text ${before}`);
-      const { code } = await ask(id);
-      const answer = isCancel ? "c" : code;
-      early(answer);
-      while (service.status(id).state !== "finished") await setImmediate();
-      late(answer);
-      await aWhile();
-      // One that asks and one answer, and the text if it was approved.
-      assert.equal(requests.length - before, isCancel ? 2 : 3);
-    }
-  });
-}
-
-for (const isSentFirst of [true, false]) {
-  test(`a late copy of a reply doesn't count for the next request, ${isSentFirst ? "sent" : "received"} first`, async (t) => {
-    const all = setUpPhone(t);
-    const { service, one, work, ask, reply, requests } = all;
-    const receive = secondAddress(all, 9 * DAY_MS);
-    const [early, late] = isSentFirst ? [reply, receive] : [receive, reply];
-    work();
-    const first = one(ANA);
-    await ask(first);
-    const second = one(STRANGER, "hi", undefined, first);
-    early("c");
-    while (requests.length < 2) await setImmediate();
-    await ask(second);
-    late("c");
-    await aWhile();
-    assert.equal(service.status(second).state, "waiting_for_approval");
-    // Two that ask, and one answer.
-    assert.equal(requests.length, 3);
-  });
-}
-
-test("what the user wrote before being asked gets no answer", async (t) => {
-  const { service, one, work, ask, reply, requests } = setUpPhone(t);
-  work();
-  reply("c");
-  const id = one(STRANGER);
-  await ask(id);
-  await aWhile();
-  assert.equal(service.status(id).state, "waiting_for_approval");
-  assert.equal(requests.length, 1);
-});
-
-/** Lets an agent text an address that lata can't know is the user's yet. */
-function newAddress({
-  fixture,
-  recipients,
-  chat,
-  me,
-}: ReturnType<typeof setUpPhone>) {
-  recipients.allow(MY_EMAIL);
-  const mine = fixture.handle(MY_EMAIL);
-  const elsewhere = fixture.chat({ identifier: MY_EMAIL, members: [mine] });
-  return {
-    elsewhere,
-    /** The copy that comes back, from the address that sent it. */
-    receive: () =>
-      fixture.message({
-        text: "c",
-        chat,
-        sender: me,
-        columns: { destination_caller_id: MY_EMAIL },
-      }),
+    return id;
   };
-}
-
-test("what an agent sends to a new address of the user's isn't a reply", async (t) => {
-  const all = setUpPhone(t);
-  const { service, one, work, ask, requests } = all;
-  const { receive } = newAddress(all);
+  const first = interrupt("iMessage", "one");
+  const last = interrupt("SMS", "two");
+  pass(61_000);
   work();
-  const waiting = one(STRANGER);
-  await ask(waiting);
-  await service.wait(one(MY_EMAIL, "c"), 2000);
-  receive();
-  await aWhile();
-  assert.equal(service.status(waiting).state, "waiting_for_approval");
-  assert.equal(requests.length, 2);
+  const status = await service.wait(first, 2000);
+  assert.deepEqual(status.counts, { failed: 1 });
+  assert.deepEqual((await service.wait(last, 2000)).counts, { failed: 1 });
+  assert.equal(requests.length, 0);
 });
 
-test("nor is it before lata has found what it sent", async (t) => {
-  const all = setUpPhone(t);
-  const { fixture, service, one, work, ask, requests, replies } = all;
-  const { elsewhere, receive } = newAddress(all);
-  work();
-  const waiting = one(STRANGER);
-  await ask(waiting);
-  replies.push({ row: null });
-  const sent = one(MY_EMAIL, "c");
-  while (requests.length < 2) await setImmediate();
-  receive();
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  assert.equal(service.status(sent).state, "sending");
-  assert.equal(service.status(waiting).state, "waiting_for_approval");
-  fixture.message({
-    text: "c",
-    chat: elsewhere,
-    columns: { is_from_me: 1, is_sent: 1, is_delivered: 1 },
+test("a problem that lasts is logged only now and then", async (t) => {
+  const all = setUp(t);
+  const lines: string[] = [];
+  const outbox = new Outbox(all.fixture.dir);
+  startWorker(t, all, { outbox, log: (line) => lines.push(line) });
+  await aWhile();
+  assert.deepEqual(lines, ["problem while sending (Error)"]);
+});
+
+test("repeating a send finds it even if the database is busy", (t) => {
+  const all = setUp(t);
+  const { fixture, ana, respond, context } = all;
+  fixture.message({ text: "hi", ...ana });
+  const id = respond(ANA, "hello", "a");
+  const read = t.mock.method(context.chatDb, "read", () => {
+    throw new BusyError();
   });
-  await service.wait(sent, 2000);
-  assert.deepEqual(service.status(sent).counts, { delivered: 1 });
-  await aWhile();
-  assert.equal(service.status(waiting).state, "waiting_for_approval");
-  assert.equal(requests.length, 2);
+  assert.equal(respond(ANA, "hello", "a"), id);
+  assert.throws(() => respond(ANA, "other", "a"), /different texts/);
+  assert.throws(() => respond(ANA, "hello", "b"), /busy/);
+  read.mock.restore();
 });
 
-test("declining does nothing once the user has approved", (t) => {
-  const { service, one, outbox } = setUpPhone(t);
+test("a request_id from an earlier version is never sent again", (t) => {
+  const { recipients, one, config } = setUp(t);
+  recipients.allow(ANA);
+  const id = one(ANA, "hello", "a");
+  const db = new DatabaseSync(config.outboxPath);
+  db.exec("UPDATE request SET fingerprint = 'something else'");
+  db.close();
+  assert.equal(one(ANA, "hello", "a"), id);
+});
+
+test("a request_id can be used again once it is forgotten", (t) => {
+  const { recipients, one, service, pass } = setUp(t);
+  recipients.allow(ANA);
+  const first = one(ANA, "hello", "a");
+  pass(31 * DAY_MS);
+  const second = one(ANA, "hello", "a");
+  assert.notEqual(second, first);
+  assert.equal(service.status(second).state, "queued");
+});
+
+test("a reply isn't sent if the user answers while it waits", async (t) => {
+  const { fixture, ana, respond, service, work, requests } = setUp(t);
+  fixture.message({ text: "hi", ...ana });
+  const id = respond(ANA);
+  fixture.message({
+    text: "mine",
+    chat: ana.chat,
+    columns: { is_from_me: 1, is_sent: 1 },
+  });
+  work();
+  const { counts } = await service.wait(id, 2000);
+  assert.deepEqual(counts, { already_answered: 1 });
+  assert.equal(requests.length, 0);
+});
+
+test("a reply that the user approves is sent, unless they answer after that", async (t) => {
+  for (const isLater of [false, true]) {
+    const all = setUp(t, { LATA_SEND_PER_HOUR: "1" });
+    const { fixture, ana, recipients, one, respond, service } = all;
+    recipients.allow(BEN);
+    one(BEN);
+    fixture.message({ text: "hi", ...ana, at: ago(60_000) });
+    const id = respond(ANA);
+    assert.equal(service.status(id).reason, "hourly_limit");
+    const mine = {
+      text: "mine",
+      chat: ana.chat,
+      columns: { is_from_me: 1, is_sent: 1 },
+    };
+    if (!isLater) fixture.message({ ...mine, at: ago(30_000) });
+    service.approve(id);
+    if (isLater) {
+      fixture.message({
+        ...mine,
+        at: new Date(Date.now() + 1000).toISOString(),
+      });
+    }
+    all.work();
+    const { counts } = await service.wait(id, 2000);
+    assert.deepEqual(
+      counts,
+      isLater ? { already_answered: 1 } : { delivered: 1 },
+    );
+  }
+});
+
+test("no reply while another text to them is on its way", (t) => {
+  const { fixture, ana, one, respond, service, outbox } = setUp(t);
+  fixture.message({ text: "hi", ...ana, at: ago(60_000) });
   const id = one(ANA);
   service.approve(id);
-  outbox.decline(id);
-  assert.deepEqual(service.status(id).counts, { queued: 1 });
-});
-
-test("a text that lata sent is never a reply", async (t) => {
-  const { service, one, work, ask, reply, outbox, fixture, ana } =
-    setUpPhone(t);
-  fixture.message({ text: "hi", ...ana });
-  one(ANA);
-  const item = outbox.claim("test", 0, 3);
-  assert.ok(item);
-  const result = { outcome: "sent", service: "iMessage", guid: "own" } as const;
+  assert.throws(() => respond(ANA), REFUSED);
+  const item = outbox.claim("test", 0, 3) as Item;
+  const result = { outcome: "unconfirmed", service: null, guid: null } as const;
   outbox.settle(item, "test", result, 3);
-  work();
-  const id = one(STRANGER);
-  const { code } = await ask(id);
-  reply(code, { guid: "own" });
-  await aWhile();
-  assert.equal(service.status(id).state, "waiting_for_approval");
+  assert.throws(() => respond(ANA), REFUSED);
+  // It may have answered only what came before it.
+  fixture.message({ text: "and?", ...ana, at: ago(-1000) });
+  // This one may never be approved.
+  one(ANA, "waits");
+  assert.equal(service.status(respond(ANA)).state, "queued");
 });
 
-test("a code stops working once its batch is cancelled or too old", async (t) => {
-  const { service, submit, work, ask, reply, pass, outbox } = setUpPhone(t);
-  work();
-  const cancelled = submit(batch(2));
-  const first = await ask(cancelled);
-  service.cancel(cancelled);
-  assert.equal(outbox.sealed(first.id), null);
-  reply(first.code);
-  const expired = submit(batch(2));
-  const second = await ask(expired);
-  pass(DAY_MS + 1);
-  assert.equal(outbox.sealed(second.id), null);
-  reply(second.code);
-  await aWhile();
-  assert.deepEqual(service.status(cancelled).counts, { cancelled: 2 });
-  assert.deepEqual(service.status(expired).counts, { expired: 2 });
-});
-
-test("two processes seeing the same reply send each text once", async (t) => {
-  const { config, service, submit, work, ask, reply, requests } = setUpPhone(t);
-  const other = new Outbox(config.outboxPath);
-  t.after(() => other.close());
-  work();
-  work(undefined, other);
-  const id = submit(batch(5));
-  const { code } = await ask(id);
-  reply(code);
-  while (service.status(id).state !== "finished") await setImmediate();
-  assert.deepEqual(service.status(id).counts, { delivered: 5 });
-  // One that asks, five texts, and one answer.
-  assert.equal(requests.length, 7);
-});
-
-test("a reply at the hourly limit starts one new count, as the text says", async (t) => {
-  const all = setUpPhone(t, { LATA_SEND_PER_HOUR: "1" });
-  const { recipients, config, service, outbox, requests } = all;
-  const { one, held, work, ask, reply } = all;
-  recipients.allow(ANA);
-  const other = new Outbox(config.outboxPath);
-  t.after(() => other.close());
-  work();
-  work(undefined, other);
-  await service.wait(one(ANA, "first"), 2000);
-  const id = one(ANA, "second");
-  const { code, id: sealedId, key } = await ask(id);
-  const note = "Approving this also allows 1 more text without asking. Reply";
-  assert.ok(requests.at(-1)?.text.includes(note));
-  const sealed = outbox.sealed(sealedId);
-  assert.ok(sealed);
-  assert.equal((await unseal(sealed, key)).also_allows, 1);
-  reply(code);
-  while (service.status(id).state !== "finished") await setImmediate();
-  const free = one(ANA, "third");
-  assert.notEqual(service.status(free).state, "waiting_for_approval");
-  await aWhile();
-  assert.equal(held(one(ANA, "fourth")), "hourly_limit");
-
-  // Nothing is said if approving allows only what the user sees.
-  const stranger = one(STRANGER);
-  const plain = await ask(stranger);
-  assert.doesNotMatch(requests.at(-1)?.text ?? "", /also allows/);
-  const content = outbox.sealed(plain.id);
-  assert.ok(content);
-  assert.ok(!("also_allows" in (await unseal(content, plain.key))));
-});
-
-test("agents can't text the user, or fill the user's phone", async (t) => {
-  const { fixture, ana, service, one, work, notices, recipients, pass } =
-    setUpPhone(t);
-  fixture.message({
-    text: "hi",
-    ...ana,
-    columns: { destination_caller_id: MY_EMAIL },
-  });
-  recipients.allow(ME);
-  for (const to of [
-    ME,
-    "555-010-0050",
-    MY_EMAIL.toUpperCase(),
-    encodeChatId(`any;-;${ME}`),
-  ]) {
-    assert.throws(() => one(to), /the user's own number or email/);
-  }
-
-  work();
-  for (let count = 1; count <= 5; count++) {
-    const id = one(STRANGER, `text ${count}`);
-    assert.equal(service.askByText(id), true);
-    // Asking twice sends one text.
-    assert.equal(service.askByText(id), true);
-    while (service.status(id).approval_text !== "sent") await setImmediate();
-    service.cancel(id);
-  }
-  const id = one(STRANGER, "too many");
-  assert.equal(service.askByText(id), false);
-  await aWhile();
-  assert.equal(notices().length, 5);
-  assert.equal(service.status(id).approval_text, undefined);
-  pass(60 * 60 * 1000 + 1);
-  assert.equal(service.askByText(id), true);
-  while (notices().length < 6) await setImmediate();
-});
-
-test("a text to the user has no fallback, and doesn't use up the limit", async (t) => {
-  const { service, one, work, requests, replies, fixture, ana } = setUpPhone(t);
-  replies.push(FAILED);
-  work();
-  const id = one(STRANGER);
-  service.askByText(id);
-  while (service.status(id).approval_text !== "failed") await setImmediate();
-  assert.deepEqual(
-    requests.map(({ service }) => service),
-    ["iMessage"],
-  );
-  // The user can still approve on the Mac.
-  assert.equal(service.status(id).state, "waiting_for_approval");
-  assert.deepEqual(
-    service.open().map(({ send_id }) => send_id),
-    [id],
-  );
+test("a reply that waits for approval can be corrected", (t) => {
+  const all = setUp(t, { LATA_SEND_PER_HOUR: "1" });
+  const { fixture, ana, recipients, one, respond, service } = all;
+  recipients.allow(BEN);
+  one(BEN);
   fixture.message({ text: "hi", ...ana });
-  const free = Array.from({ length: 10 }, (_, index) => one(ANA, `${index}`));
-  for (const each of free) assert.equal(service.status(each).reason, undefined);
+  const first = respond(ANA, "helo");
+  const chat = encodeChatId(`any;-;${ANA}`);
+  // The error names the one to replace.
+  assert.throws(() => respond(ANA, "hello"), new RegExp(first));
+  const { id } = service.reply("fixed", chat, "hello", first);
+  assert.equal(service.status(id).reason, "hourly_limit");
+  assert.deepEqual(service.status(first).counts, { cancelled: 1 });
 });
 
-test("cancelling before the user is asked also stops that text", async (t) => {
-  const { service, one, work, requests } = setUpPhone(t);
-  const id = one(STRANGER);
-  service.askByText(id);
-  assert.equal(service.stop(), 1);
-  work();
-  await aWhile();
-  assert.equal(requests.length, 0);
+test("whoever sends next tries again what the last one wasn't allowed to", (t) => {
+  const { recipients, one, service, outbox } = setUp(t);
+  recipients.allow(ANA);
+  const id = one(ANA);
+  const refuse = (owner: string) => {
+    const item = outbox.claim(owner, 0, 3) as Item;
+    outbox.release(item, owner, "not_permitted");
+  };
+  assert.ok(outbox.takeJob("client", false));
+  refuse("client");
+  assert.equal(service.status(id).reason, "not_permitted");
+  // Keeping the job isn't a reason to try again.
+  assert.ok(outbox.takeJob("client", false));
+  assert.equal(service.status(id).state, "paused");
+  assert.ok(outbox.takeJob("main", true));
+  assert.equal(service.status(id).state, "queued");
+  // The client hears late that it isn't allowed, and no longer has a say.
+  refuse("client");
+  assert.equal(service.status(id).state, "queued");
+  // What the user paused stays so.
+  service.pause(id);
+  outbox.leaveJob("main");
+  assert.ok(outbox.takeJob("client", false));
+  assert.equal(service.status(id).reason, "by_user");
 });
 
-test("without the settings, nobody is asked by text", async (t) => {
-  const { service, one, work, requests } = setUp(t);
-  const id = one(STRANGER);
-  service.askByText(id);
-  work();
-  await aWhile();
-  assert.equal(service.status(id).approval_text, undefined);
-  assert.equal(requests.length, 0);
-  service.cancel(id);
-  // The user's own number is like any other then.
-  assert.ok(one(ME));
+test("an answer counts even if either side's clock is wrong", async (t) => {
+  // Before the reply is asked for, and while it waits.
+  for (const isLater of [false, true]) {
+    const { fixture, ana, respond, service, work, requests } = setUp(t);
+    const mine = (ms: number) =>
+      fixture.message({
+        text: "mine",
+        chat: ana.chat,
+        at: ago(ms),
+        columns: { is_from_me: 1, is_sent: 1 },
+      });
+    // This one really came first.
+    mine(150_000);
+    fixture.message({ text: "hi", ...ana, at: ago(100_000) });
+    if (!isLater) {
+      mine(60 * 60_000);
+      assert.throws(() => respond(ANA), REFUSED);
+      continue;
+    }
+    const id = respond(ANA);
+    mine(60 * 60_000);
+    work();
+    const { counts } = await service.wait(id, 2000);
+    assert.deepEqual(counts, { already_answered: 1 });
+    assert.equal(requests.length, 0);
+  }
 });
 
-test("the approval settings are checked", () => {
-  assert.equal(loadConfig({}).approval, null);
-  assert.deepEqual(loadConfig(PHONE).approval, {
-    notify: ME,
-    host: "mac.example.com",
-    page: "https://page.example.com/",
+test("an answer in a chat stored without the country code counts", async (t) => {
+  const { fixture, ana, respond, service, work, requests } = setUp(t);
+  fixture.message({ text: "hi", ...ana, at: ago(60_000) });
+  const chat = fixture.chat({ identifier: "5550100001", members: [] });
+  const id = respond(ANA);
+  fixture.message({
+    text: "mine",
+    chat,
+    columns: { is_from_me: 1, is_sent: 1 },
   });
-  for (const [change, message] of [
-    [{ LATA_HILO_HOST: "" }, /together/],
-    [{ LATA_NOTIFY: "" }, /together/],
-    [{ LATA_NOTIFY: "me" }, /LATA_NOTIFY/],
-    [{ LATA_HILO_HOST: "https://mac.example.com" }, /LATA_HILO_HOST/],
-    [{ LATA_HILO_HOST: "mac.example.com/x" }, /LATA_HILO_HOST/],
-    [{ LATA_APPROVAL_PAGE: "http://page.example.com/" }, /LATA_APPROVAL_PAGE/],
-    [{ LATA_APPROVAL_PAGE: "https://a.example/#x" }, /LATA_APPROVAL_PAGE/],
+  assert.throws(() => respond(ANA, "more"), REFUSED);
+  work();
+  assert.deepEqual((await service.wait(id, 2000)).counts, {
+    already_answered: 1,
+  });
+  assert.equal(requests.length, 0);
+});
+
+test("a text that comes back after the user stopped it isn't sent", (t) => {
+  const { recipients, one, service, outbox, pass } = setUp(t);
+  recipients.allow(ANA);
+  const claim = (text: string) => {
+    const id = one(ANA, text);
+    return { id, item: outbox.claim("client", 0, 3) as Item };
+  };
+  assert.ok(outbox.takeJob("client", false));
+  const paused = claim("paused");
+  const cancelled = claim("cancelled");
+  const lost = claim("lost");
+  service.pause(paused.id);
+  service.cancel(cancelled.id);
+  service.cancel(lost.id);
+  outbox.release(paused.item, "client", "not_permitted");
+  outbox.release(cancelled.item, "client", "not_permitted");
+  // The process stopped before it could put this one back.
+  pass(61_000);
+  outbox.recover("main", new Set());
+  assert.ok(outbox.takeJob("main", true));
+  assert.equal(service.status(paused.id).reason, "by_user");
+  assert.equal(outbox.claim("main", 0, 3), null);
+  for (const { id } of [cancelled, lost]) {
+    assert.deepEqual(service.status(id).counts, { cancelled: 1 });
+    assert.equal(service.preview(id).texts[0]?.text, null);
+    service.resume(id);
+  }
+  assert.equal(outbox.claim("main", 0, 3), null);
+  // The user can still let the paused one go.
+  service.resume(paused.id);
+  assert.equal(outbox.claim("main", 0, 3)?.requestId, paused.id);
+});
+
+test("Send Later counts as an answer only once it has gone out", (t) => {
+  const { fixture, ana, respond, service, change } = setUp(t);
+  fixture.message({ text: "hi", ...ana, at: ago(60_000) });
+  const mine = fixture.message({
+    text: "later",
+    chat: ana.chat,
+    columns: { is_from_me: 1, schedule_type: 2 },
+  });
+  service.cancel(respond(ANA));
+  change(mine, { is_sent: 1 });
+  assert.throws(() => respond(ANA), REFUSED);
+});
+
+test("a remote agent can't answer what is too old for it to read", (t) => {
+  const all = setUp(t, {
+    LATA_SEND_REPLY_DAYS: "30",
+    LATA_REMOTE_HISTORY_DAYS: "7",
+  });
+  const { fixture, ana, stranger, respond, service } = all;
+  const remote = remoteSide(all);
+  fixture.message({ text: "hi", ...ana, at: ago(8 * DAY_MS) });
+  // Something recent in the chat, which isn't from Ana.
+  fixture.message({ text: "x", sender: stranger.sender, chat: ana.chat });
+  const chat = encodeChatId(`any;-;${ANA}`);
+  assert.throws(() => remote.reply("a", chat, "hello"), REFUSED);
+  assert.equal(service.status(respond(ANA)).state, "queued");
+});
+
+test("an answer to someone's other address counts", async (t) => {
+  const { fixture, service, work, requests } = setUp(t);
+  const email = "cat@example.com";
+  const phone = "+15550100005";
+  fixture.contacts("B", [{ first: "Cat", phones: [phone], emails: [email] }]);
+  const sender = fixture.handle(email);
+  const byEmail = fixture.chat({ identifier: email, members: [sender] });
+  const byPhone = fixture.chat({ identifier: phone, members: [] });
+  const reply = (key: string) =>
+    service.reply(key, encodeChatId(`any;-;${email}`), "hello").id;
+  fixture.message({ text: "hi", sender, chat: byEmail, at: ago(60_000) });
+  const id = reply("a");
+  const mine = { text: "mine", columns: { is_from_me: 1, is_sent: 1 } };
+  fixture.message({ ...mine, chat: byPhone, at: ago(30_000) });
+  assert.throws(() => reply("b"), REFUSED);
+  work();
+  const { counts } = await service.wait(id, 2000);
+  assert.deepEqual(counts, { already_answered: 1 });
+  assert.equal(requests.length, 0);
+  // Also if it is still on its way there.
+  fixture.message({ text: "and?", sender, chat: byEmail, at: ago(-1000) });
+  service.approve(service.submit("c", [{ to: phone, text: "x" }]).id);
+  assert.throws(() => reply("d"), REFUSED);
+});
+
+test("an answer counts across someone's separate contacts", (t) => {
+  const [first, second, third] = ["1", "2", "3"].map(
+    (digit) => `cat${digit}@example.com`,
+  ) as [string, string, string];
+  const phone = "+15550100005";
+  for (const [name, one, two] of [
+    // Linked by what they share, through a third contact.
+    ["shared", [first, second], [third, phone]],
+    // Linked only by name.
+    ["name", [first], [phone]],
   ] as const) {
-    assert.throws(() => loadConfig({ ...PHONE, ...change }), message);
+    const { fixture, service } = setUp(t);
+    fixture.contacts("B", [{ first: "Cat", emails: [...one] }]);
+    const isShared = name === "shared";
+    fixture.contacts("C", [
+      { first: isShared ? "Kitty" : "cat", emails: [two[0]], phones: [phone] },
+      ...(isShared ? [{ first: "K", emails: [second, third] }] : []),
+    ]);
+    const sender = fixture.handle(first);
+    const chat = fixture.chat({ identifier: first, members: [sender] });
+    const other = fixture.chat({ identifier: phone, members: [] });
+    fixture.message({ text: "hi", sender, chat, at: ago(60_000) });
+    const columns = { is_from_me: 1, is_sent: 1 };
+    fixture.message({ text: "mine", chat: other, columns, at: ago(30_000) });
+    assert.throws(
+      () => service.reply("a", encodeChatId(`any;-;${first}`), "hello"),
+      REFUSED,
+    );
+  }
+});
+
+test("the user's own texts to themselves never allow a reply", (t) => {
+  const { fixture, ana, group, respond } = setUp(t);
+  const me = "+15550100050";
+  fixture.contacts("B", [{ first: "Me", phones: [me] }]);
+  const sender = fixture.handle(me);
+  const chat = fixture.chat({ identifier: me, members: [sender] });
+  // The copy that comes back, which looks like a text from someone known.
+  const columns = { destination_caller_id: "(555) 010-0050" };
+  fixture.message({ text: "note", sender, chat, columns });
+  fixture.message({ text: "note", sender, chat: group, columns });
+  assert.throws(() => respond(me), REFUSED);
+  assert.throws(() => respond(GROUP), REFUSED);
+  fixture.message({ text: "hi", ...ana, columns });
+  assert.ok(respond(ANA));
+});
+
+test("a reply that waits for approval doesn't block or reveal itself", (t) => {
+  const all = setUp(t, { LATA_SEND_PER_HOUR: "1" });
+  const { fixture, ana, recipients, one, respond, service, pass } = all;
+  const remote = remoteSide(all);
+  recipients.allow(BEN);
+  one(BEN);
+  fixture.message({ text: "hi", ...ana });
+  const waiting = respond(ANA);
+  assert.equal(service.status(waiting).reason, "hourly_limit");
+  pass(61 * 60 * 1000);
+  const { id } = remote.reply("a", encodeChatId(`any;-;${ANA}`), "hello");
+  assert.equal(remote.status(id).state, "queued");
+});
+
+test("a text that fails while paused is over, even once resumed", async (t) => {
+  const { service, one, work, requests, replies } = setUp(t);
+  replies.push({ row: {}, later: { error: 22 } });
+  const id = one(ANA);
+  service.approve(id);
+  work();
+  while (requests.length === 0) await setImmediate();
+  service.pause(id);
+  assert.deepEqual((await service.wait(id, 2000)).counts, { failed: 1 });
+  service.resume(id);
+  await aWhile();
+  assert.equal(requests.length, 1);
+});
+
+test("a text that failed never goes back in the queue", async (t) => {
+  // SMS can't be tried right away, for one of these reasons.
+  for (const reason of ["busy", "not_permitted"] as const) {
+    const all = setUp(t);
+    const { fixture, service, one } = all;
+    const id = one(ANA);
+    service.approve(id);
+    const sent: string[] = [];
+    let isBusy = false;
+    class SometimesBusy extends ChatDb {
+      override read<T>(query: Parameters<ChatDb["read"]>[0]): T {
+        if (isBusy) throw new BusyError();
+        const result = super.read(query) as T;
+        // Once the failure has been found, only the next attempt is busy.
+        if (reason === "busy" && sent.length === 1 && result) isBusy = true;
+        return result;
+      }
+    }
+    const chatDb = new SometimesBusy(all.config.chatDbPath);
+    t.after(() => chatDb.close());
+    startWorker(t, all, {
+      chatDb,
+      send: async ({ text, service }) => {
+        sent.push(service);
+        if (service === "SMS") return "not_permitted";
+        fixture.message({
+          text,
+          chat: all.ana.chat,
+          columns: { is_from_me: 1, service, error: 22 },
+        });
+        return "asked";
+      },
+    });
+    const { counts } = await service.wait(id, 2000);
+    assert.deepEqual(counts, { failed: 1 }, reason);
+    assert.deepEqual(
+      sent,
+      reason === "busy" ? ["iMessage"] : ["iMessage", "SMS"],
+    );
   }
 });

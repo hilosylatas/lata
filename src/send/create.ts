@@ -8,16 +8,25 @@ import { SendPolicy } from "./policy.ts";
 import { SendService } from "./service.ts";
 
 /** Everything needed to manage sends, except what controls Messages. */
-export function createSends(config: Config, context: ToolContext) {
+export function createSends(
+  config: Config,
+  context: ToolContext,
+  /** For requests that come through hilo, which get stricter rules. */
+  { isRemote = false } = {},
+) {
   const outbox = new Outbox(config.outboxPath);
-  const policy = new SendPolicy(config, context, new Recipients(config));
+  const recipients = new Recipients(config);
+  const historyDays = isRemote ? config.remoteHistoryDays : null;
+  const policy = new SendPolicy(config, context, recipients, historyDays);
+  const phones = new PhoneStore(config.phonePath);
   const service = new SendService({
     outbox,
     policy,
     context,
     config,
-    phones: new PhoneStore(config.phonePath),
+    phones,
     push: sendPush,
+    isRemote,
   });
-  return { outbox, service };
+  return { outbox, phones, service };
 }

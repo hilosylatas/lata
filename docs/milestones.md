@@ -84,7 +84,7 @@ Tradeoff: message text sits in the synced folder, readable by that service, whic
 
 Agents can reply to conversations, start new ones, and send a batch of individual texts. Every send is checked against chat.db. Sending is off until the user turns it on.
 
-- **Replies** need no approval if a contact or allowed sender in the chat has texted recently.
+- **Replies** need no approval if a contact or allowed sender in the chat has texted recently, and nobody has answered since.
 - **Starting a conversation** needs approval, unless everyone in it is on a list of allowed recipients.
 - **A batch** needs one approval, which covers its exact recipients and texts.
 
@@ -112,7 +112,7 @@ New group chats, attachments and sending reactions are not included.
 
 ### 4c. Approval from a phone
 
-The user gets a text with a link and a code, and replies to approve. hilo isn't trusted to show what is waiting ([design](design.md#approval-from-a-phone)).
+The user gets a text with a link and a code, and replies to approve. hilo isn't trusted to show what is waiting ([design](design.md#approval-from-a-phone)). 4c-2 replaced this.
 
 - [x] Live test: a text to yourself alerts the phone, and lata can recognize the reply
 - [x] Text the user when something is waiting for approval, and read the reply
@@ -132,26 +132,28 @@ Replaces the texts in 4c with notifications and a passkey ([#20](https://github.
 - [x] The page can be installed, and approves or cancels
 - [x] After approving, the app shows how sending goes
 - [x] Live test with all three: approving, following two texts until they were sent, and cancelling. Notifications also arrived with the app closed. A Focus silenced one, but the batch was still there later. A paired watch showed one while the phone was locked, but it can only be opened on the phone
-- [ ] Decide whether to remove approval by text, once notifications have proved dependable
+- [x] Remove approval by text
 
 **Done when:** the user approves a batch in the app, away from the Mac.
 
 ### 4d. Cloud agents
 
 - [ ] Offer the send tools to remote agents, with the same rules
+- [ ] A `reply` tool, for one answer without approval; other texts need it even if the person wrote recently
+- [ ] Only one lata sends at a time, and checks again just before sending
 - [ ] Log each result without names, numbers or text
 
 **Done when:** a cloud agent answers a text unattended, and a batch approved from a phone goes out with verified results.
 
 ### 4e. Allow a sender from a phone
 
-An agent can already ask to allow a sender, but the user can only confirm it on the Mac. This was planned with the same code and reply as [approving by text](design.md#by-text), without the page: the sender fits in the text. Since a paired phone replaces those texts, plan it again for the app first. It doesn't depend on 4d.
+An agent can already ask to allow a sender, but the user can only confirm it on the Mac. The user should be able to confirm in the [app](design.md#in-the-app) too. Plan the details first. It doesn't depend on 4d.
 
-- [ ] When the user doesn't confirm on the Mac, text them who the sender is, what allowing them means, and a code
-- [ ] Change the list only when the user replies with the code; `c` cancels
-- [ ] Put only a valid number, short code or email in that text, so that an agent can't add its own wording
-- [ ] Share the limits on sends waiting for approval: one request at a time, and 5 texts an hour
+- [ ] When the user doesn't confirm on the Mac, notify the paired phone, and show who the sender is and what allowing them means
+- [ ] Change the list only with the passkey's signature
+- [ ] Show only a valid number, short code or email, so that an agent can't add its own wording
+- [ ] Share the limits on sends waiting for approval: one request at a time, and 5 notifications an hour
 
-Removing a sender needs no code, because it only narrows what agents can read.
+Removing a sender needs no approval, because it only narrows what agents can read.
 
 **Done when:** the user allows a sender from a phone, away from the Mac, and nothing an agent does can allow one without the user.

@@ -6,9 +6,11 @@ import { normalizeHandle } from "./normalize.ts";
 const DB_NAME = "AddressBook-v22.abcddb";
 const REFRESH_MS = 10 * 60 * 1000;
 const RETRY_MS = 30 * 1000;
+/** Marks a name among handles. */
+const NAME = "name:";
 
 const HANDLES_SQL = `
-  SELECT h.value AS handle, r.ZFIRSTNAME AS first, r.ZLASTNAME AS last,
+  SELECT h.owner, h.value AS handle, r.ZFIRSTNAME AS first, r.ZLASTNAME AS last,
          r.ZNICKNAME AS nickname, r.ZORGANIZATION AS organization
   FROM (
     SELECT ZOWNER AS owner, ZFULLNUMBER AS value FROM ZABCDPHONENUMBER
@@ -32,7 +34,7 @@ function mayExist(path: string): boolean {
 type HandleRow = Record<
   "handle" | "first" | "last" | "nickname" | "organization",
   string | null
->;
+> & { owner: number };
 
 function displayName(row: HandleRow): string | null {
   const fullName = [row.first, row.last]
@@ -48,6 +50,8 @@ export class AddressBook {
   readonly #countryCode: string;
   /** Handles of all contacts. The name is null if a contact has none. */
   #names = new Map<string, string | null>();
+  /** For each handle or name, all those of the contacts that have it. */
+  #together = new Map<string, Set<string>>();
   #available = false;
   /** Databases read at least once, whose contacts are therefore in #names. */
   readonly #read = new Set<string>();
@@ -69,6 +73,22 @@ export class AddressBook {
   }
 
   /**
+   * Every number and email of the same person, including this one. Someone can
+   * have several contacts, for example in two accounts, so those that share a
+   * number, email or name count as one. That can be too many, so use this only
+   * to be more careful.
+   */
+  samePerson(handle: string): string[] {
+    this.#refresh();
+    const found = new Set([normalizeHandle(handle, this.#countryCode)]);
+    // This also goes through what is added on the way.
+    for (const key of found) {
+      for (const other of this.#together.get(key) ?? []) found.add(other);
+    }
+    return [...found].filter((key) => !key.startsWith(NAME));
+  }
+
+  /**
    * False if any account's contacts have never been read, because people in it
    * would look unknown. An account that becomes unreadable later is fine: its
    * contacts are remembered. Tries again on each call while false.
@@ -86,6 +106,12 @@ export class AddressBook {
   #load(): void {
     this.#loadedAt = Date.now();
     const names = new Map<string, string | null>();
+    const together = new Map<string, Set<string>>();
+    const link = (key: string, others: Iterable<string>) => {
+      const known = together.get(key) ?? new Set();
+      for (const other of others) known.add(other);
+      together.set(key, known);
+    };
     let failures = 0;
     const paths = this.#databasePaths();
     if (paths === null) {
@@ -98,11 +124,18 @@ export class AddressBook {
         const db = new DatabaseSync(path, { readOnly: true, timeout: 1000 });
         try {
           const rows = db.prepare(HANDLES_SQL).all() as unknown as HandleRow[];
+          const contacts = new Map<number, string[]>();
           for (const row of rows) {
             const name = displayName(row);
             if (!row.handle?.trim()) continue;
             const key = normalizeHandle(row.handle, this.#countryCode);
             if (!names.get(key)) names.set(key, name);
+            const known = contacts.get(row.owner) ?? [];
+            if (name) known.push(NAME + name.toLowerCase());
+            contacts.set(row.owner, [...known, key]);
+          }
+          for (const keys of contacts.values()) {
+            for (const key of keys) link(key, keys);
           }
         } finally {
           db.close();
@@ -120,9 +153,11 @@ export class AddressBook {
       for (const [key, name] of this.#names) {
         if (!names.has(key)) names.set(key, name);
       }
+      for (const [key, others] of this.#together) link(key, others);
       this.#loadedAt += RETRY_MS - REFRESH_MS;
     }
     this.#names = names;
+    this.#together = together;
     // No databases at all means no contacts, which is fine.
     this.#available = paths.every((path) => this.#read.has(path));
   }

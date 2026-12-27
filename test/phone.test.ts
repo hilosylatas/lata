@@ -460,16 +460,12 @@ test("a removed or replaced phone can't see or cancel what waits", async (t) => 
 });
 
 test("a damaged phone file doesn't stop approval on the Mac", async (t) => {
-  const { config, service, outbox } = setUp(t, {
-    LATA_NOTIFY: "me@example.com",
-    LATA_HILO_HOST: HOST,
-  });
+  const { config, service } = setUp(t);
   mkdirSync(dirname(config.phonePath), { recursive: true });
   writeFileSync(config.phonePath, "{");
   const { id } = service.submit("1", [{ to: ANA, text: "hola" }]);
   assert.equal(service.canAskOnPhone(), false);
   assert.equal(await service.askOnPhone(id), true);
-  assert.equal(outbox.get(id).notice, null);
   assert.equal(service.status(id).approval_push, "phone_unreadable");
   assert.equal(service.open().length, 1);
   service.approve(id);
@@ -477,11 +473,8 @@ test("a damaged phone file doesn't stop approval on the Mac", async (t) => {
 });
 
 test("the Mac keeps asking if the phone can't be reached", async (t) => {
-  const { phones, service, ask, results } = setUp(t, {
-    LATA_NOTIFY: "me@example.com",
-    LATA_HILO_HOST: HOST,
-  });
-  assert.equal(service.canAskOnPhone(), true);
+  const { phones, service, ask, results } = setUp(t);
+  assert.equal(service.canAskOnPhone(), false);
   pairedPhone(phones);
   assert.equal(service.canAskOnPhone(), true);
   results.push("gone");
@@ -776,21 +769,17 @@ test("agents can't fill the user's phone", async (t) => {
   assert.equal(pushes.length, 6);
 });
 
-test("a paired phone replaces the texts, until it is removed", async (t) => {
-  const { phones, ask, service, outbox, pushes, results } = setUp(t, {
-    LATA_NOTIFY: "me@example.com",
-    LATA_HILO_HOST: HOST,
-  });
+test("once the phone is removed, the user can only approve on the Mac", async (t) => {
+  const { phones, ask, service, pushes, results } = setUp(t);
   pairedPhone(phones);
   results.push("failed");
   const { id } = await ask();
-  assert.equal(outbox.get(id).notice, null);
-  assert.equal(service.status(id).approval_text, undefined);
   assert.equal(phones.remove(), true);
-  await service.askOnPhone(id);
+  assert.equal(await service.askOnPhone(id), true);
   assert.equal(pushes.length, 1);
-  assert.equal(service.status(id).approval_text, "pending");
   assert.equal(service.status(id).approval_push, undefined);
+  service.approve(id);
+  assert.equal(service.status(id).state, "queued");
 });
 
 test("tells the agent what the user can do", async (t) => {
@@ -935,4 +924,44 @@ test("macOS draws the code to scan", {
     drawQr(squares).split("\n").length,
     Math.ceil((squares.length + 6) / 2),
   );
+});
+
+test("a slow notification doesn't hold up the answer to the agent", async (t) => {
+  const { config, phones, outbox } = setUp(t);
+  pairedPhone(phones);
+  const context = createContext(config);
+  t.after(() => context.chatDb.close());
+  const push = Promise.withResolvers<PushResult>();
+  const service = new SendService({
+    outbox,
+    policy: new SendPolicy(config, context, new Recipients(config)),
+    context,
+    config,
+    phones,
+    push: () => push.promise,
+    isRemote: true,
+  });
+  const server = new McpServer({ name: "test", version: "0" });
+  registerSendTools(server, service, {
+    respond: async (_, run) => ({
+      content: [{ type: "text", text: JSON.stringify(await run()) }],
+    }),
+    ask: async () => null,
+    isRemote: true,
+    timing: { askMs: 20, waitMs: 20 },
+  });
+  const client = new Client({ name: "test", version: "0" });
+  const [near, far] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(far), client.connect(near)]);
+  t.after(() => client.close());
+  const result = await client.callTool({
+    name: "send_message",
+    arguments: { to: ANA, text: "hola", request_id: "1" },
+  });
+  const status = JSON.parse((result.content as [{ text: string }])[0].text);
+  assert.equal(status.state, "waiting_for_approval");
+  assert.equal(status.approval_push, "pending");
+  push.resolve("sent");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(service.status(status.send_id).approval_push, "sent");
 });

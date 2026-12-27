@@ -6,7 +6,9 @@ import { type TestContext, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { loadConfig } from "../src/config.ts";
 import { encodeChatId } from "../src/cursor.ts";
+import { Recipients } from "../src/recipients.ts";
 import type { ConversationResult } from "../src/tools/get-conversation.ts";
 import type { ListMessagesResult } from "../src/tools/list-messages-since.ts";
 import bodies from "./fixtures/attributed-bodies.json" with { type: "json" };
@@ -655,7 +657,8 @@ test("a group name is shown only if the user or a known sender set it", async (t
 
 test("the user is told what else approving allows at the hourly limit", async (t) => {
   const env = { LATA_SEND: "on", LATA_SEND_PER_HOUR: "1" };
-  const { call, questions } = await start(t, env, () => "accept");
+  const { call, questions, fixture } = await start(t, env, () => "accept");
+  new Recipients(loadConfig(fixture.env)).allow("+15550100001");
   const send = (request_id: string, to = "+15550100001") =>
     call<{ state: string }>("send_message", { to, text: "hi", request_id });
   // It stays queued, because a server with a test database never sends.
