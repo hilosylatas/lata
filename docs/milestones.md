@@ -138,10 +138,11 @@ Replaces the texts in 4c with notifications and a passkey ([#20](https://github.
 
 ### 4d. Cloud agents
 
-- [ ] Offer the send tools to remote agents, with the same rules
-- [ ] A `reply` tool, for one answer without approval; other texts need it even if the person wrote recently
-- [ ] Only one lata sends at a time, and checks again just before sending
-- [ ] Log each result without names, numbers or text
+- [x] Offer the send tools to remote agents, with the same rules
+- [x] A `reply` tool, for one answer without approval; other texts need it even if the person wrote recently
+- [x] Only one lata sends at a time, and checks again just before sending
+- [x] Log each result without names, numbers or text
+- [x] Live test: a scheduled cloud agent answered a text unattended, and a text it asked to send went out once approved on the phone. Batches take the same path, and were approved from a phone in 4c
 
 **Done when:** a cloud agent answers a text unattended, and a batch approved from a phone goes out with verified results.
 
