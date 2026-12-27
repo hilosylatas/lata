@@ -1,24 +1,22 @@
 import type { Config } from "../config.ts";
-import { encodeChatId } from "../cursor.ts";
+import { decodeChatId, encodeChatId } from "../cursor.ts";
 import { LataError } from "../errors.ts";
 import type { SendPush } from "../phone/push.ts";
 import type { Phone, PhoneStore } from "../phone/store.ts";
 import type { ToolContext } from "../tools/messages.ts";
-import {
-  approvalNotice,
-  approvalPush,
-  cancelProof,
-  resultKey,
-  seal,
-} from "./approval.ts";
+import { approvalPush, cancelProof, resultKey, seal } from "./approval.ts";
 import type { Target } from "./messages-app.ts";
-import type {
-  Item,
-  ItemState,
-  Outbox,
-  Paused,
-  Request,
-  Waiting,
+import {
+  CANNOT_REPLY,
+  callFingerprint,
+  type Item,
+  type ItemState,
+  NO_SUCH_SEND,
+  type Outbox,
+  type Paused,
+  type Request,
+  type Unanswered,
+  type Waiting,
 } from "./outbox.ts";
 import { checkText, type SendPolicy } from "./policy.ts";
 import { formatRecipient, type Recipient } from "./recipient.ts";
@@ -29,14 +27,10 @@ export interface SendStatus {
   state: "waiting_for_approval" | "queued" | "sending" | "paused" | "finished";
   /** Why it is waiting or paused. */
   reason?: Waiting | Paused;
-  /** What became of lata's text that asks the user for approval. */
-  approval_text?: "pending" | "sent" | "unconfirmed" | "failed";
-  /** Why it failed, if lata knows. */
-  approval_text_problem?: Paused;
   /**
-   * The same for a notification to the user's phone, which replaces the text
-   * once a phone is paired. "phone_gone" is a phone that gets no more of them,
-   * and "phone_unreadable" means that lata can't read which phone is paired.
+   * What became of the notification to the user's phone. "phone_gone" is a phone
+   * that gets no more of them, and "phone_unreadable" means that lata can't read
+   * which phone is paired.
    */
   approval_push?:
     | "pending"
@@ -58,23 +52,6 @@ export interface Preview {
   also_allows: number | null;
 }
 
-function approvalText({
-  notice,
-}: Request): Pick<SendStatus, "approval_text" | "approval_text_problem"> {
-  if (!notice) return {};
-  const { state, problem } = notice;
-  if (state === "queued" || state === "sending") {
-    return { approval_text: "pending" };
-  }
-  if (state === "failed") {
-    return {
-      approval_text: "failed",
-      ...(problem ? { approval_text_problem: problem } : {}),
-    };
-  }
-  return { approval_text: state === "unconfirmed" ? "unconfirmed" : "sent" };
-}
-
 /** One to a phone that was replaced since doesn't count. */
 function approvalPushState(
   { push }: Request,
@@ -94,17 +71,20 @@ export class SendService {
   readonly #outbox: Outbox;
   readonly #policy: SendPolicy;
   readonly #context: ToolContext;
-  readonly #config: Pick<Config, "approval" | "sendBatchSize" | "sendPerHour">;
+  readonly #config: Pick<Config, "sendBatchSize" | "sendPerHour">;
   readonly #phones: PhoneStore;
   readonly #push: SendPush;
+  readonly #isRemote: boolean;
 
   constructor(options: {
     outbox: Outbox;
     policy: SendPolicy;
     context: ToolContext;
-    config: Pick<Config, "approval" | "sendBatchSize" | "sendPerHour">;
+    config: Pick<Config, "sendBatchSize" | "sendPerHour">;
     phones: PhoneStore;
     push: SendPush;
+    /** Serves only requests that came through hilo, and marks new ones so. */
+    isRemote?: boolean;
   }) {
     this.#outbox = options.outbox;
     this.#policy = options.policy;
@@ -112,40 +92,92 @@ export class SendService {
     this.#config = options.config;
     this.#phones = options.phones;
     this.#push = options.push;
+    this.#isRemote = options.isRemote ?? false;
   }
 
+  /** Someone remote can't tell a request from the Mac from one that is missing. */
+  #get(id: string): Request {
+    if (this.#isRemote && !this.#outbox.isRemote(id)) {
+      throw new LataError(NO_SUCH_SEND);
+    }
+    return this.#outbox.get(id);
+  }
+
+  /** Starts or continues conversations. Free only if all are allowed. */
   submit(
     key: string,
     texts: { to: string; text: string }[],
     replaces?: string,
   ): { id: string; isNew: boolean } {
-    const { sendBatchSize, sendPerHour } = this.#config;
+    const { sendBatchSize } = this.#config;
     if (texts.length > sendBatchSize) {
       throw new LataError(`A batch can have at most ${sendBatchSize} texts.`);
     }
+    return this.#add(key, texts, replaces, (targets) => ({
+      isFree: targets.every((target) => this.#policy.isAllowed(target)),
+      answers: null,
+    }));
+  }
+
+  /** Answers the latest text in a chat, without approval, or refuses to. */
+  reply(
+    key: string,
+    chatId: string,
+    text: string,
+    replaces?: string,
+  ): { id: string; isNew: boolean } {
+    if (decodeChatId(chatId) === null) {
+      throw new LataError(
+        "Not a chat_id. Pass one from list_messages_since, or use send_message.",
+      );
+    }
+    return this.#add(key, [{ to: chatId, text }], replaces, ([target]) => {
+      if (target && this.#policy.isAllowed(target)) {
+        return { isFree: true, answers: null };
+      }
+      const answers = target ? this.#policy.unanswered(target) : null;
+      if (answers === null) throw new LataError(CANNOT_REPLY);
+      return { isFree: true, answers };
+    });
+  }
+
+  #add(
+    key: string,
+    texts: { to: string; text: string }[],
+    replaces: string | undefined,
+    check: (targets: Target[]) => {
+      isFree: boolean;
+      answers: Unanswered | null;
+    },
+  ): { id: string; isNew: boolean } {
+    // Before looking at anything that may have changed since the first call.
+    const fingerprint = callFingerprint(texts);
+    const existing = this.#outbox.find(key, fingerprint, this.#isRemote);
+    if (existing !== null) return { id: existing, isNew: false };
     const items = texts.map(({ to, text: raw }) => {
       const target = this.#policy.target(to);
       const text = checkText(raw);
-      this.#policy.checkNotAnswer(target, text);
       // Before checking whether it is free, so that anyone who joins a group
       // in between counts as new.
       return { target, text, members: this.#policy.members(target) };
     });
-    const recipients = new Set(items.map(({ target }) => publicId(target)));
-    if (recipients.size < items.length) {
+    const targets = items.map(({ target }) => target);
+    if (new Set(targets.map(publicId)).size < items.length) {
       throw new LataError("The batch has the same recipient more than once.");
     }
     return this.#outbox.add({
       key,
+      fingerprint,
       items,
-      isFree: items.every(({ target }) => this.#policy.isFree(target)),
-      freePerHour: sendPerHour,
+      ...check(targets),
+      freePerHour: this.#config.sendPerHour,
       replaces,
+      isRemote: this.#isRemote,
     });
   }
 
   status(id: string): SendStatus {
-    const request = this.#refresh(this.#outbox.get(id));
+    const request = this.#refresh(this.#get(id));
     const counts: SendStatus["counts"] = {};
     for (const { state } of request.items) {
       counts[state] = (counts[state] ?? 0) + 1;
@@ -179,7 +211,6 @@ export class SendService {
       const isMoving =
         status.state === "queued" ||
         status.state === "sending" ||
-        status.approval_text === "pending" ||
         status.approval_push === "pending";
       if (!isMoving || performance.now() >= deadline) return status;
       await new Promise((resolve) => setTimeout(resolve, 250));
@@ -187,7 +218,7 @@ export class SendService {
   }
 
   preview(id: string): Preview {
-    const { items, alsoAllows } = this.#outbox.get(id);
+    const { items, alsoAllows } = this.#get(id);
     return {
       id,
       also_allows: alsoAllows,
@@ -216,31 +247,23 @@ export class SendService {
   #asked(request: Request): Partial<SendStatus> {
     const phone = this.#phone();
     if (phone === "unreadable") return { approval_push: "phone_unreadable" };
-    return phone
-      ? approvalPushState(request, phone.credential.id)
-      : approvalText(request);
+    return phone ? approvalPushState(request, phone.credential.id) : {};
   }
 
   /** Whether the user can be asked somewhere other than on the Mac. */
   canAskOnPhone(): boolean {
     const phone = this.#phone();
-    if (phone === "unreadable") return false;
-    // It still replaces the texts, so there is nowhere else to ask.
-    if (phone) return !phone.is_gone;
-    return this.#config.approval !== null;
+    return phone !== null && phone !== "unreadable" && !phone.is_gone;
   }
 
   /**
-   * Asks the user on their phone, if they have set that up: in the app on a
-   * paired phone, or else by text. A paired phone gets no texts, even if the
-   * notification fails. They can always approve on the Mac instead. Returns
-   * false if lata has asked the user too often.
+   * Asks the user in the app on their phone, if one is paired. They can always
+   * approve on the Mac instead. Returns false if lata has asked too often.
    */
   async askOnPhone(id: string): Promise<boolean> {
     const phone = this.#phone();
-    // Not by text, because a paired phone replaces that. The status says why.
-    if (phone === "unreadable") return true;
-    if (!phone) return this.askByText(id);
+    // The status says why.
+    if (!phone || phone === "unreadable") return true;
     const content = this.#content(id);
     const { texts } = content;
     const credential = phone.credential.id;
@@ -273,40 +296,17 @@ export class SendService {
     return {
       texts: texts.map(({ to, text }) => ({ to, text })),
       ...(also_allows === null ? {} : { also_allows }),
-      expires_at: new Date(this.#outbox.get(id).expiresAt).toISOString(),
+      expires_at: new Date(this.#get(id).expiresAt).toISOString(),
     };
   }
 
-  /** Texts the user a link to what is waiting, if they have set that up. */
-  askByText(id: string): boolean {
-    const { approval } = this.#config;
-    if (!approval) return true;
-    const { host, notify, page } = approval;
-    const content = this.#content(id);
-    return this.#outbox.ask(id, notify, (code, isReplacement) => {
-      const sealed = seal({ code, ...content });
-      const count = content.texts.length;
-      return {
-        sealed,
-        text: approvalNotice({
-          page,
-          host,
-          count,
-          code,
-          sealed,
-          isReplacement,
-          alsoAllows: content.also_allows ?? null,
-        }),
-      };
-    });
-  }
-
   approve(id: string): void {
+    this.#get(id);
     this.#outbox.approve(id);
   }
 
   cancel(id: string): number {
-    this.#outbox.get(id);
+    this.#get(id);
     return this.#outbox.cancel(id);
   }
 
@@ -316,12 +316,12 @@ export class SendService {
   }
 
   pause(id: string): void {
-    this.#outbox.get(id);
+    this.#get(id);
     this.#outbox.pause(id, "by_user");
   }
 
   resume(id: string): void {
-    this.#outbox.get(id);
+    this.#get(id);
     this.#outbox.resume(id);
   }
 

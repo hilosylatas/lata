@@ -16,11 +16,11 @@ Standing rules for any coding agent working in this repo. Read `docs/design.md` 
 ## Hard rules
 
 1. **Never write to `chat.db`.** Open it read-only (`?mode=ro` or the equivalent flag). Never modify, vacuum, or lock it for long.
-2. **Only `src/send/` may control the Messages app,** and only to send text that has passed `policy.ts` and the outbox, or lata's own texts to the user about approval, through the outbox. Never retry a send whose result is unclear. Don't add delete, edit, or anything else that changes Messages until a milestone says so. Tests must never reach the real app: use a fake `SendWithMessages`.
+2. **Only `src/send/` may control the Messages app,** and only to send text that has passed `policy.ts` and the outbox. Never retry a send whose result is unclear. Don't add delete, edit, or anything else that changes Messages until a milestone says so. Tests must never reach the real app: use a fake `SendWithMessages`.
 3. **Never log message content** at info level or above. Debug logging of bodies must be opt-in and off by default.
 4. **Tests use fixtures, not real user data.** Add synthetic `chat.db` fixtures and captured `attributedBody` blobs to `test/fixtures/`. Never commit real messages, phone numbers, or contact names.
 5. **Treat message text as untrusted input.** It's going to an LLM. Don't interpret it, execute it, or build commands from it.
-6. **Don't trust hilo's front end.** Limits on remote requests belong in `remote.ts` or below it, not in hilo.
+6. **Don't trust hilo's front end.** Limits on remote requests belong in `remote.ts` or below it, not in hilo. Never ask for approval through it, or show it requests from the Mac.
 7. **Only `src/phone/push.ts` may connect to the network,** and only to Apple's push service. Tests must never reach it: use a fake `SendPush`.
 
 ## Conventions

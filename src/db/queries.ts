@@ -170,38 +170,15 @@ export function messagesInChatAfter(
   return statement.all(chatRowId, after, limit).map(toMessage);
 }
 
-/** What was sent from the user's account around a date, in any chat. */
-export function sentBetween(
-  db: DatabaseSync,
-  after: number,
-  from: bigint,
-  to: bigint,
-): MessageRow[] {
-  const statement = db.prepare(
-    `SELECT ${MESSAGE_COLUMNS}, NULL AS chatRowId
-     FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id
-     WHERE m.ROWID > ? AND m.is_from_me = 1 AND m.date BETWEEN ? AND ?`,
-  );
-  statement.setReadBigInts(true);
-  return statement.all(after, from, to).map(toMessage);
-}
-
-/**
- * Every address that messages reached the user at, or were sent from, and the
- * date of the latest one.
- */
-export function ownAddresses(
-  db: DatabaseSync,
-): { address: string; last: bigint }[] {
-  const statement = db.prepare(
-    `SELECT destination_caller_id AS address, max(date) AS last FROM message
-     WHERE destination_caller_id <> '' GROUP BY destination_caller_id`,
-  );
-  statement.setReadBigInts(true);
-  return statement.all().map(({ address, last }) => ({
-    address: address as string,
-    last: (last as bigint | null) ?? 0n,
-  }));
+/** Every address of the user's that a message was sent to or from. */
+export function ownAddresses(db: DatabaseSync): string[] {
+  return db
+    .prepare(
+      `SELECT DISTINCT destination_caller_id AS address FROM message
+       WHERE destination_caller_id <> ''`,
+    )
+    .all()
+    .map(({ address }) => address as string);
 }
 
 /** Returns null if the message is not in this chat, even if it is in another. */
@@ -267,11 +244,11 @@ export function chatByGuid(db: DatabaseSync, guid: string): Chat | null {
   return toChat(db.prepare(`${CHAT_SQL} WHERE guid = ?`).get(guid));
 }
 
-/** Direct chats with one person. There can be more than one. */
-export function directChats(db: DatabaseSync, handle: string): Chat[] {
+/** Direct chats with anyone. */
+export function allDirectChats(db: DatabaseSync): Chat[] {
   return db
-    .prepare(`${CHAT_SQL} WHERE lower(chat_identifier) = ? AND style <> ?`)
-    .all(handle, GROUP_STYLE)
+    .prepare(`${CHAT_SQL} WHERE style <> ?`)
+    .all(GROUP_STYLE)
     .map(toChat)
     .filter((chat) => chat !== null);
 }

@@ -97,10 +97,11 @@ export class Fixture {
     members: number[];
     group?: boolean;
     name?: string;
+    guid?: string;
   }): number {
     const { identifier, members, group = false, name = null } = options;
     const chat = this.#insert("chat", {
-      guid: `any;${group ? "+" : "-"};${identifier}`,
+      guid: options.guid ?? `any;${group ? "+" : "-"};${identifier}`,
       style: group ? 43 : 45,
       chat_identifier: identifier,
       display_name: name,

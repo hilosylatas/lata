@@ -12,7 +12,7 @@
 
 It reads the Messages database on an always-on Mac and exposes iMessage, SMS, and RCS conversations -- including mixed groups with Android users -- as MCP tools. It's built for agents that poll on a schedule and need to discover work that arrives by text, the way they already can with email.
 
-> **Status: early development.** The local MCP server works, and [hilo](https://github.com/hilosylatas/hilo) makes reading available to cloud agents. Sending is new, off by default, and only for agents on the Mac. See [milestones](docs/milestones.md). Without hilo, a cloud agent can read texts [by hand through a Claude Code session](docs/remote-session.md) or [on a schedule through a synced folder](docs/scheduled-export.md).
+> **Status: early development.** The local MCP server works, and [hilo](https://github.com/hilosylatas/hilo) makes it available to cloud agents. Sending is new, and off by default. See [milestones](docs/milestones.md). Without hilo, a cloud agent can read texts [by hand through a Claude Code session](docs/remote-session.md) or [on a schedule through a synced folder](docs/scheduled-export.md).
 
 ## How it fits together
 
@@ -37,7 +37,7 @@ All three are open source, and you can self-host the whole stack. Details are in
 - Includes reactions by you or to your messages, since a thumbs up can be an answer. Filters out other people's reactions to each other, and group events, before anything reaches the agent
 - `add_filter`, `list_filters`, `remove_filter`: saved rules an agent can create to hide other noise, such as sign-in codes, from `list_messages_since`
 - Withholds messages from people who aren't in your contacts, reporting only that they wrote. `allow_sender`, `list_allowed_senders` and `remove_allowed_sender` manage exceptions, and you confirm each new one
-- `send_message`, `send_batch`, `get_send_status`, `cancel_send`: send texts, if you [turn it on](docs/configuration.md#send-texts). Agents can reply to people you know, and need your approval to start a conversation, on the Mac or [from your phone](docs/configuration.md#approve-from-your-phone). Messages' scripting interface reports success whether or not a message was delivered, so lata checks the Messages database before it reports a text as sent
+- `reply`, `send_message`, `send_batch`, `get_send_status`, `cancel_send`: send texts, if you [turn it on](docs/configuration.md#send-texts). Agents can reply once when someone you know writes, and need your approval for anything else unless you allowed the recipient, on the Mac or [from your phone](docs/configuration.md#approve-from-your-phone). Messages' scripting interface reports success whether or not a message was delivered, so lata checks the Messages database before it reports a text as sent
 
 ## Get started
 

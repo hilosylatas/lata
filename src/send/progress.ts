@@ -19,7 +19,13 @@ export function countProgress(
     states.filter((state) => wanted.includes(state)).length;
   return {
     sent: count("delivered", "sent"),
-    failed: count("failed", "cancelled", "expired", "group_changed"),
+    failed: count(
+      "failed",
+      "cancelled",
+      "expired",
+      "group_changed",
+      "already_answered",
+    ),
     unclear: count("unconfirmed"),
     waiting: count("queued", "sending"),
     // A text that is being sent goes on, so only the rest can be paused.

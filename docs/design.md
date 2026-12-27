@@ -96,7 +96,7 @@ Without hilo, `src/export-cli.ts` can write new messages to a synced folder for 
 
 ## Send path
 
-Agents on the Mac can send when the user turns it on. Sending by remote agents comes later ([milestone 4](milestones.md#4-run-sending-verified)). What this says about Messages comes from live tests on macOS 27.3, plus counts of past sends.
+Agents can send when the user turns it on, separately for each client on the Mac and for hilo. What this says about Messages comes from live tests on macOS 27.3, plus counts of past sends.
 
 ### Sending
 
@@ -117,7 +117,7 @@ Agents on the Mac can send when the user turns it on. Sending by remote agents c
 | An error, and neither sent nor delivered | Failed. A failed iMessage usually has error 22 |
 | Anything else | Unclear |
 
-- **Only a definite failure is retried,** once, as SMS/RCS, and only for a phone number. Retrying an unclear result could text someone twice.
+- **Only a definite failure is retried,** once, as SMS/RCS, and only for a phone number. Retrying an unclear result could text someone twice. So could retrying later, because the user can have Messages try a failed text again. If lata stops, the user pauses the text, or SMS can't be tried right away, it ends as failed.
 - **Messages can wrongly report a failure.** Two texts forced to SMS for an iPhone user arrived as RCS and were marked delivered. Exactly three minutes later, Messages marked them "Not Delivered" (error 4). Trying iMessage first avoids this case.
 - **Not detectable:** a landline or invalid number can look sent.
 - A chat's own service label can be out of date: a group labelled RCS sent by iMessage. Use the message's.
@@ -126,9 +126,10 @@ Agents on the Mac can send when the user turns it on. Sending by remote agents c
 
 A text could try to talk an agent into sending something, so the agent doesn't decide who it can text.
 
-- **Replies** go out without approval if a contact or allowed sender wrote in that chat in the last 7 days. Having texted someone before isn't enough, or a monthly batch would need approval only once. Reactions don't count, and a stranger's text never does, even with `LATA_UNKNOWN_SENDERS=show`.
-- **Anyone else** needs approval, unless every person in the conversation is an allowed recipient. That list is separate from allowed senders, and only the user can change it, on the Mac.
-- **A batch** goes out without approval only if every text in it could. Otherwise the user approves all of it once.
+- **Replies** have a tool of their own, `reply`, which never needs approval below the hourly limit. It works only in a chat where a contact or allowed sender wrote in the last 7 days (for a remote agent, never longer ago than it can read), and where neither the user nor an agent has written since. So each text, or run of texts, gets one reply. Otherwise `reply` is refused, and the agent can ask to send with `send_message`. With one tool for both, any recent text would let an agent write about anything, any number of times. The outbox notes which message a reply answers, and refuses another while any text to that chat is on its way, because chat.db doesn't show those yet. One that only waits for approval doesn't count, because refusing would tell a remote agent about it. Reactions don't count, and a stranger's text never does, even with `LATA_UNKNOWN_SENDERS=show`. Nor does one from the user's own number or email, because what lata sends there comes back as received, and an agent could go on answering itself.
+- **Everything else** needs approval, also to someone who wrote recently, unless every person in the conversation is an allowed recipient. Those can get any number of texts, up to the hourly limit. That list is separate from allowed senders, and only the user can change it, on the Mac.
+- **A batch** goes out without approval only if every recipient is allowed. Otherwise the user approves all of it once.
+- **What a reply says isn't checked.** A text that tricks an agent could get back what the agent read in other chats. One reply per text limits how much, but only limiting what the agent can read prevents it.
 - **An hourly limit** applies to texts sent without approval. Extra ones wait for approval instead of being refused. Approving one that waited only for this starts a new count, because asking once per count is enough to notice an agent that was tricked, while asking for every text would stall an ordinary conversation.
   - The user is told how many more texts that allows, wherever they approve. Approving anything else allows only what the user sees. So does a page too old to say it, such as a self-hosted copy: the app proves with the batch's key that it told the user, and without that proof, lata starts no new count.
   - Stopping everything, or cancelling the request that started the count, makes the earlier texts count again. The number the user was told still applies to every client for the rest of that hour, so that an agent can't get a higher limit by cancelling.
@@ -138,19 +139,29 @@ A text could try to talk an agent into sending something, so the agent doesn't d
 - The user sees each recipient's name and number, a group's members, and the exact text. Invisible characters are refused, except where emoji or a script needs them, and each line of a text is marked, so that a text can't hide something or pass for another recipient.
 - **A group's members are saved with the request,** and compared with the current ones just before sending. If someone has joined, that text isn't sent, and the rest of the batch goes on. Someone leaving changes nothing. lata knows only the members that Messages on the Mac has recorded, so someone who joined moments ago can be missed.
 
+### Remote agents
+
+Agents that come through hilo get the same tools and rules, with some differences:
+
+- **They are never asked to pass on a question to the user.** On the Mac, lata asks through the MCP client. Here the answer would come back through hilo, which lata doesn't trust with approvals. So the user is asked on the phone at once.
+- **They reach only requests that came through hilo.** The outbox marks those. A request from the Mac looks the same as a missing one, and if it is in the way, the agent learns only that something is waiting. Otherwise its ID would let a remote agent see who it is for, even in a chat that isn't shared, and cancel it. Remote agents' request IDs are kept apart from the Mac's for the same reason. lata can't tell remote agents from each other, and couldn't trust hilo to say, so they share one view.
+- **A chat with nothing recent looks missing,** as when reading, because chat IDs can be guessed.
+- **Each call gets an answer within about 20 seconds,** even if the notification takes longer, because hilo gives up after 30.
+- hilo refuses a call over 64 KB, before anything is sent. That is enough for a full batch of ordinary texts, so an agent has to split only an unusual one.
+
 ### Approval from a phone
 
-The user can also approve on a phone, in one of two ways: in an app that they pair with lata, or by replying to a text from lata. A paired phone replaces the texts. In both, hilo carries what is waiting, encrypted, and a separate page shows it.
+The user can also approve on a phone, in an app that they pair with lata. hilo carries what is waiting, encrypted, and a separate page shows it.
 
 - **hilo doesn't serve that page,** because lata doesn't trust hilo's front end. Otherwise someone who broke into it could show one batch and have another approved, whatever the user signed with, because a passkey prompt can't show what is being signed.
 - **A batch's ID is the hash of the encrypted batch,** so the front end can't swap it, even if it learns the key. The key keeps the front end from reading what is waiting.
 - **Recipients are sent in parts,** so that the page can show each name and number apart. In one line, names in Hebrew or Arabic can put a number next to the wrong person.
 - **A batch that doesn't fit on the screen can't be approved there,** also if it stops fitting while the user is asked for their passkey.
-- At most 5 requests an hour reach the user, counting texts and notifications together, so that an agent can't flood the user. The rest can be approved on the Mac.
+- At most 5 requests an hour reach the phone, so that an agent can't flood the user. The rest can be approved on the Mac.
 
 #### In the app
 
-The app is the approval page ([etiqueta](https://github.com/hilosylatas/etiqueta)), added to the Home Screen of an iPhone. Texts to yourself turned out to be noisy and easy to miss, and Messages can split them across conversations.
+The app is the approval page ([etiqueta](https://github.com/hilosylatas/etiqueta)), added to the Home Screen of an iPhone.
 
 1. lata encrypts the recipients and texts with a new key, and sends a notification straight to the phone's push service. The notification holds hilo's hostname, the batch's ID and the key, and is itself encrypted to the phone.
 2. The app gets the encrypted batch from hilo by its ID, checks it, decrypts it and shows it.
@@ -165,47 +176,27 @@ The app is the approval page ([etiqueta](https://github.com/hilosylatas/etiqueta
 - **An answer counts once,** and only while that batch is waiting. One about a batch that was replaced does nothing.
 - **Pairing uses a secret in a QR code** on the Mac, valid for 15 minutes and for one phone. That phone can ask again if it didn't hear that it worked, or learn it from the next notification. The phone sends its push address and its passkey's public key, encrypted with that secret, so hilo can't read them or pair a phone of its own. A Home Screen app doesn't share storage with the browser, so the user copies the link from the browser into the app.
 - **There is one phone at a time.** A new one takes over only once it is paired. Pairing the same phone again keeps its push address, so that it goes on getting notifications if the user stops halfway.
-- **There is no fallback to texts.** The push service accepting a notification doesn't prove that the phone showed it, so a fallback would miss the failures that matter most. If a notification certainly fails, lata tells the agent, which can have it try again, and the user can approve on the Mac. If that's unclear, lata doesn't repeat it.
+- **There is no fallback.** The push service accepting a notification doesn't prove that the phone showed it, so a fallback would miss the failures that matter most. If a notification certainly fails, lata tells the agent, which can have it try again, and the user can approve on the Mac. If that's unclear, lata doesn't repeat it.
 - The app keeps the latest batch's link, so it shows what is waiting however it is opened. iOS doesn't always open the address that a notification gives. Each notification says when it was sent, so an older one that arrives late can't take the place of a newer one.
 - A newer batch doesn't replace the page while the user's answer is on its way. They see the result first.
 - Apple's push service is the only thing that lata connects to.
+- **Agents never see a link for approving or for pairing a phone.** The reading tools leave out any message that has one, in whatever chat, because the user may text themselves a pairing link.
 - **What a stranger can do:** send so many answers that lata refuses more for a minute. Answers have a limit of their own, so looking up batches doesn't use it up. The same goes for questions about how sending goes, which the app may then not show. The user can always approve on the Mac.
-- **Remaining risk:** more trust in the page's host than with texts. The same page shows the batch and asks for the signature. Whoever controls it couldn't approve without the user, but could mislead them about what they approve. They would also need to get a bad batch into the outbox.
+- **Remaining risk:** trust in the page's host. The same page shows the batch and asks for the signature. Whoever controls it couldn't approve without the user, but could mislead them about what they approve. They would also need to get a bad batch into the outbox.
 
 Test on an iPhone: notifications arrived within half a second, and a Home Screen app could create and use a passkey, and paste what was copied in Safari.
-
-#### By text
-
-The user approves by replying to a text from lata.
-
-1. lata encrypts the recipients and texts with a new key, and texts the user a count, a 6-digit code and a link. The link opens the page. The part after the `#`, which browsers don't send to the page's host, holds the format version, hilo's hostname, the batch's ID and the key.
-2. The page gets the encrypted batch from hilo by its ID, checks it, decrypts it and shows it.
-3. The user replies with the code to approve that batch, or `c` to cancel it. lata reads the reply from chat.db.
-
-- **The code says which batch the user read.** Another could take its place just before the reply, so `c` counts only if the user wrote it after the text about the current one was sent. The code isn't a secret that protects anything: what matters is who the reply is from.
-- **A reply counts only if** the user sent it by iMessage, in a chat with themselves, after the text that asked. That can be the chat for any of their addresses, not only the one lata texted. chat.db usually has two copies, one marked as sent by the user and one received, but sometimes only the second. So a received copy counts too, if it came from an address of the user's that has had messages in the last 30 days, because an older one may belong to someone else by now. That relies on Apple to check who sends an iMessage. The two copies count once, even if lata asks about something else in between. A received copy of what lata sent for an agent never counts. An SMS never counts, because its sender is easy to fake. Anyone who can send such a reply could already text as the user.
-- **Agents can't text any of the user's own addresses** while this is on. chat.db lists them in `destination_caller_id`. Even while it's off, agents can't send them just `c` or six digits, because another client that shares the outbox may be waiting for an answer.
-- **Agents never see the link, or the user's replies.** The reading tools leave out any message that has a link, for approving or for pairing a phone, in whatever chat, and any that is only `c` or six digits in the user's chats with themselves. A reply could hold a code that is still waiting, if lata hasn't seen it yet.
-- The text goes through the outbox, by iMessage only. If it certainly didn't go out, lata tells the agent why, and texts the user again only if the agent repeats the call. If that's unclear, it is never repeated. lata answers each reply once, so that a mistyped code doesn't look like silence.
-- **Remaining risk:** whoever controls the page's host could show a false list or leak a batch that is opened. They would also need to get a bad batch into the outbox.
-
-Live test on macOS 27.3, with a text sent from the Mac to the user's own number:
-
-- The iPhone alerts on its lock screen, or on a paired Apple Watch instead when one is being worn.
-- A link of about 150 characters arrives whole.
-- Every message in that chat is stored twice: once with `is_from_me`, and again about 2 seconds later without it. A reply from the phone arrives within a second.
-- Sometimes a reply from the phone has only the second copy, stored in the chat for the address it was sent from. It isn't known why. The phone was showing the user's number and email as two contacts, each with its own conversation.
-- Nobody has tried to fake a reply by iMessage.
 
 ### Outbox
 
 Texts wait in a small SQLite file that only the user can read, because several lata processes can run at once. Each text is deleted once it has a result.
 
+- **What allowed a text is checked again just before each attempt,** because hours can pass. A reply isn't sent if the user or an agent has written there since, or since the user approved it. A text to a group isn't sent if someone joined, and nothing is sent once it has expired. An answer that hasn't reached the Mac yet can still be missed. An answer counts by its date, or if it reached the Mac after the text it answers, because the clock of either side can be wrong. It also counts in a chat for another number or email of the same person. Contacts that share a number, email or name count as one person, which can only make lata refuse more replies.
+- **Only one lata sends at a time,** because macOS can let one control Messages and not another, depending on what launched it. The others only add to the outbox. hilo's lata always runs, so if sending is on there, it takes the job. If it stops, or hilo isn't used, a client's lata takes over, after about 15 seconds. That can also happen briefly after the Mac wakes. If one isn't allowed to control Messages, or can't read chat.db, it pauses the request, and the next one to take over tries once itself.
 - Texts go out one at a time, 10 to 20 seconds apart. A single text goes ahead of a batch. The same text to the same person waits until the first has a result, or one message could count for both.
 - A batch pauses after three texts in a row fail or are unclear, or at once if macOS doesn't let lata control Messages. Approving something the user had paused also resumes it.
-- lata notes its place in chat.db before asking Messages to send. If it stops midway, the next lata looks for the message, and never sends it again. A text that never got that far goes back in the queue.
+- lata notes its place in chat.db before asking Messages to send. If it stops midway, the next lata looks for the message, and never sends it again, not even as SMS/RCS if it failed as an iMessage. When hilo stops, its lata first takes up to 5 seconds to finish the current text. A text that never got that far goes back in the queue.
 - Whatever hasn't been sent a day after it was added or approved expires.
-- Each request has an ID that the client chooses. Repeating a call returns the first result. IDs are remembered for 30 days.
+- Each request has an ID that the client chooses. Repeating a call returns the first result. lata compares exactly what the agent sent, before it looks at chats or rules, so a repeat works even if those have changed or can't be read. IDs are remembered for 30 days.
 
 ## Operational constraints
 
@@ -221,7 +212,7 @@ Texts wait in a small SQLite file that only the user can read, because several l
 - **lata has no socket.** Any program running as the same user could connect to one and borrow lata's folder access, and file permissions wouldn't help. The pipe between lata and the front end has no name or address that another program could open. Such a program could also open a debugger in lata by sending it a signal, unless Node runs with `--disable-sigusr1`. hilo's launcher sets that, and so do the commands in lata's docs. lata can't enforce it when something else starts it.
 - **Other programs on the Mac are still a risk.** Folder access is granted to Node, so a program running as the user can have launchd run its own script with that Node. It could also change lata's code or Homebrew's files. Only a signed app that contains lata would fix this ([hilo #14](https://github.com/hilosylatas/hilo/issues/14)).
 - The front end shares the launcher's Node, so its sandbox is what keeps it away from Messages. A second copy of Node wouldn't add much, because we expect macOS to apply the launching job's access to the programs it starts.
-- lata doesn't fully trust the front end, because someone who breaks into it could make calls that look authorized. For remote requests, lata itself must enforce: read tools only, chat lists, unknown senders withheld, a limit on how far back they can read, a rate limit, and an access log without message content. `src/remote.ts` does this. The front end can also ask for an encrypted batch by its ID, for [approval from a phone](#approval-from-a-phone), which it can't read or change. Those lookups only read the outbox. It can also pass on the user's answer from a paired phone, which lata acts on only with the passkey's signature or, to cancel, a proof made with the batch's key. Lookups and answers each have their own limit, and add at most one line a minute to the log. A flood of them could stop the page from working for a while, but not reveal or approve anything. Cursors and chat IDs can be forged, so the history limit goes by each message's date, and a chat with nothing recent looks the same as one that doesn't exist.
+- lata doesn't fully trust the front end, because someone who breaks into it could make calls that look authorized. For remote requests, lata itself must enforce: only the read tools and, if the user turned it on, [sending](#remote-agents) with its approval rules; chat lists, unknown senders withheld, a limit on how far back they can read, a rate limit, and an access log without message content. `src/remote.ts` does this. The front end can also ask for an encrypted batch by its ID, for [approval from a phone](#approval-from-a-phone), which it can't read or change. Those lookups only read the outbox. It can also pass on the user's answer from a paired phone, which lata acts on only with the passkey's signature or, to cancel, a proof made with the batch's key. Lookups and answers each have their own limit, and add at most one line a minute to the log. A flood of them could stop the page from working for a while, but not reveal or approve anything. Cursors and chat IDs can be forged, so the history limit goes by each message's date, and a chat with nothing recent looks the same as one that doesn't exist.
 - No message content in logs by default.
 
 ## Prior art

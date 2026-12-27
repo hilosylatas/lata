@@ -1,8 +1,10 @@
-import { createHash, randomInt, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { appleTimeToIso, msToAppleTime } from "../decode/timestamp.ts";
 import { LataError } from "../errors.ts";
+import type { AnswerableSince } from "./answered.ts";
 import type { Sealed } from "./approval.ts";
 import type { Target } from "./messages-app.ts";
 import type { Outcome } from "./verify.ts";
@@ -17,26 +19,28 @@ const KEEP_MS = 30 * DAY_MS;
 const FOLLOW_MS = 7 * DAY_MS;
 /** The process sending a text checks in far more often than this. */
 const STALE_MS = 60_000;
-
-/** How long an answer to the user's reply is worth sending. */
-const ANSWER_MS = HOUR_MS;
-/** How long after asking a reply gets an answer, even if nothing is waiting. */
-const REPLY_MS = 2 * DAY_MS;
+/** The same for the process whose job it is to send. */
+const SENDER_STALE_MS = 15_000;
+const SENDER_TOUCH_MS = 5000;
 
 /** Sending a notification takes far less, so its process has stopped. */
 const STALE_PUSH_MS = 60_000;
 
 /** More could be a way to pester the user. The rest wait on the Mac. */
-const NOTICES_PER_HOUR = 5;
+const PUSHES_PER_HOUR = 5;
 
-// An item of kind "notice" is a text to the user, about a request that needs
-// approval, and "answer" one about the user's reply. `replacement` lists requests that took the place of one the user may
-// have been texted about. `audience` has who was in a group when it was added.
-// `push` is a notification to the user's phone about a request, and its `phone`
-// the passkey it was for. What it held is deleted once the request isn't waiting.
-// `allowance` has how many more texts the user is told that approving a request
-// allows. Only the last one that did has `approved_at`. `uncounted` lists
-// requests that no longer count toward the hourly limit since then.
+// An item's kind is that of its target. `audience` has who was in a group when
+// it was added. `push` is a notification to the user's phone about a request, and
+// its `phone` the passkey it was for. What it held is deleted once the request
+// isn't waiting. `allowance` has how many more texts the user is told that
+// approving a request allows. Only the last one that did has `approved_at`.
+// `uncounted` lists requests that no longer count toward the hourly limit since
+// then. `remote` lists requests that came through hilo. `reply` has the message
+// that a request answers, and the time since when nobody else may have answered.
+// `sender` is the process that sends, for all that share the outbox.
+// `cancelled` lists requests that must not send anything more, even a text that
+// comes back. An older outbox can also have `approval` and `replacement`, which
+// nothing uses any more.
 const SCHEMA = `
   PRAGMA secure_delete = ON;
   PRAGMA foreign_keys = ON;
@@ -54,14 +58,6 @@ const SCHEMA = `
   ) STRICT;
   CREATE INDEX IF NOT EXISTS item_request ON item (request_id);
   CREATE INDEX IF NOT EXISTS item_state ON item (state);
-  CREATE TABLE IF NOT EXISTS approval (
-    request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE,
-    notice_id TEXT NOT NULL REFERENCES request (id) ON DELETE CASCADE,
-    code TEXT NOT NULL UNIQUE, sealed_id TEXT NOT NULL UNIQUE,
-    sealed BLOB NOT NULL) STRICT;
-  CREATE TABLE IF NOT EXISTS replacement (
-    request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE
-  ) STRICT;
   CREATE TABLE IF NOT EXISTS audience (
     item_id INTEGER PRIMARY KEY REFERENCES item (id) ON DELETE CASCADE,
     members TEXT NOT NULL) STRICT;
@@ -76,18 +72,43 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS uncounted (
     request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS remote (
+    request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS reply (
+    request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE,
+    message TEXT NOT NULL, message_row INTEGER, since TEXT NOT NULL,
+    handles TEXT NOT NULL) STRICT;
+  CREATE TABLE IF NOT EXISTS cancelled (
+    request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS sender (
+    id INTEGER PRIMARY KEY CHECK (id = 1), owner TEXT NOT NULL,
+    is_main INTEGER NOT NULL, touched_at INTEGER NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS gap (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL) STRICT;
   INSERT OR IGNORE INTO gap VALUES (1, 0, 0);`;
+
+export const NO_SUCH_SEND = "No send has that send_id.";
+export const CANNOT_REPLY =
+  "Not sent. A reply is only for a chat where someone the user knows wrote recently and nobody has answered since. If the user wants this sent anyway, use send_message, which asks them first.";
 
 /** Why a request needs the user's approval. */
 export type Waiting = "approval" | "hourly_limit";
 /** Why a request has stopped. */
 export type Paused =
   "by_user" | "repeated_failures" | "not_permitted" | "messages_unreadable";
+/** States of a text that certainly didn't go out, and never will. */
+const UNSENT = "('cancelled', 'expired', 'group_changed', 'already_answered')";
 export type ItemState =
-  Outcome | "queued" | "sending" | "cancelled" | "expired" | "group_changed";
+  | Outcome
+  | "queued"
+  | "sending"
+  | "cancelled"
+  | "expired"
+  | "group_changed"
+  | "already_answered";
 
 /** What became of a notification. "gone" is a phone that gets no more. */
 export type PushState = "sending" | "sent" | "failed" | "gone" | "unconfirmed";
@@ -98,8 +119,11 @@ export interface Item {
   target: Target;
   /** Who was in the group when this was added. Null if that isn't known. */
   members: string[] | null;
-  /** It is from lata to the user, about an approval. */
-  isNotice: boolean;
+  /**
+   * A reply isn't sent if someone has answered since this. Null for any other
+   * text.
+   */
+  unansweredSince: AnswerableSince | null;
   /** Null once the text is no longer needed. */
   text: string | null;
   state: ItemState;
@@ -128,38 +152,9 @@ export interface Request {
   paused: Paused | null;
   createdAt: number;
   expiresAt: number;
-  /** The text that asks the user to approve it, if there is one. */
-  notice: { state: ItemState; problem: Paused | null } | null;
-  /** The notification that asks the same, if there is one. */
+  /** The notification that asks the user to approve it, if there is one. */
   push: { state: PushState; phone: string } | null;
   items: Item[];
-}
-
-/** Something that the user can approve or cancel by replying to a text. */
-export interface OpenApproval {
-  requestId: string;
-  code: string;
-  /** The text that asked. Null if it hasn't been found in Messages. */
-  noticeGuid: string | null;
-  /** Whether that text is still being sent. */
-  isSending: boolean;
-  /** The last message before that text. */
-  baseline: number;
-  askedAt: number;
-}
-
-/** The last text that asked for approval, whatever became of it. */
-export type Asked = Pick<
-  OpenApproval,
-  "noticeGuid" | "isSending" | "baseline" | "askedAt"
->;
-
-/** What to tell the user about a reply, and where. */
-export interface Answer {
-  /** The user's message. Each gets only one answer. */
-  guid: string;
-  handle: string;
-  text: (count: number) => string;
 }
 
 type Row = Record<string, SQLInputValue>;
@@ -174,7 +169,13 @@ function toItem(row: Row): Item {
         ? { kind: "group", guid: target }
         : { kind: "person", handle: target },
     members: row.members ? JSON.parse(row.members as string) : null,
-    isNotice: row.kind === "notice" || row.kind === "answer",
+    unansweredSince: row.since
+      ? {
+          date: BigInt(row.since as string),
+          rowId: row.message_row === null ? null : Number(row.message_row),
+          handles: JSON.parse(row.handles as string),
+        }
+      : null,
     text: row.text as string | null,
     state: row.state as ItemState,
     service: row.service as string | null,
@@ -185,6 +186,33 @@ function toItem(row: Row): Item {
 
 const idOf = (target: Target) =>
   target.kind === "group" ? target.guid : target.handle;
+
+type NewItem = { target: Target; text: string; members?: string[] | null };
+
+/** Remote agents choose their keys, so those are kept apart from all others. */
+const storedKey = (key: string, isRemote: boolean) =>
+  isRemote ? `remote:${key}` : key;
+
+/** The message that a reply is to. */
+export interface Unanswered {
+  guid: string;
+  rowId: number;
+  /** Nanoseconds since 2001-01-01 UTC. */
+  date: bigint;
+  /** Every number and email of who wrote it. Empty for a group. */
+  handles: string[];
+}
+
+const CALL = "call:";
+const hash = (content: unknown) =>
+  createHash("sha256").update(JSON.stringify(content)).digest("hex");
+
+/**
+ * Recognizes a repeated call by what the agent sent, not by what that means now.
+ * So a busy database, or a chat that has changed, can't get in the way.
+ */
+export const callFingerprint = (texts: { to: string; text: string }[]) =>
+  CALL + hash(texts.map(({ to, text }) => [to, text]));
 
 /**
  * Texts waiting to be sent, and what became of them. Several lata processes
@@ -206,54 +234,74 @@ export class Outbox {
     this.#db = null;
   }
 
+  /** The request already made with a key, or null. */
+  find(key: string, fingerprint: string, isRemote: boolean): string | null {
+    return this.#change((db) =>
+      this.#find(db, storedKey(key, isRemote), fingerprint),
+    );
+  }
+
+  #find(db: DatabaseSync, key: string, fingerprint: string): string | null {
+    this.#expire(db);
+    db.prepare(
+      `DELETE FROM request WHERE created_at < ? AND NOT EXISTS (
+         SELECT 1 FROM item WHERE request_id = request.id
+         AND state IN ('queued', 'sending'))`,
+    ).run(this.#now() - KEEP_MS);
+    const row = db
+      .prepare("SELECT id, fingerprint FROM request WHERE key = ?")
+      .get(key);
+    if (!row) return null;
+    const known = row.fingerprint as string;
+    // An earlier version saved something else, which can't be compared. Finding
+    // the wrong request is safer than sending it again.
+    const isComparable =
+      known.startsWith(CALL) || !fingerprint.startsWith(CALL);
+    if (isComparable && known !== fingerprint) {
+      throw new LataError(
+        "That request_id was already used for different texts. Use a new one.",
+      );
+    }
+    return row.id as string;
+  }
+
   /**
    * Adds a request, or finds the one already made with the same key. A request
    * that is free goes out without approval, unless there have been too many.
    * Then approving it also starts a new count.
    * Only one can wait for approval at a time. `replaces` cancels that one, and
    * must name it, so that nothing is discarded that the caller doesn't know of.
+   * A remote request can't find, replace or learn about one from the Mac.
+   * `answers` is the message that a reply is to. Each gets only one.
+   * `fingerprint` is what a repeated call must match.
    */
   add(options: {
     key: string;
-    items: { target: Target; text: string; members?: string[] | null }[];
+    fingerprint?: string;
+    items: NewItem[];
     isFree: boolean;
     freePerHour: number;
     replaces?: string | undefined;
+    isRemote?: boolean;
+    answers?: Unanswered | null;
   }): { id: string; isNew: boolean } {
-    const { key, items, isFree, freePerHour, replaces } = options;
-    const content = items.map(({ target, text }) => [
-      target.kind,
-      idOf(target),
-      text,
-    ]);
-    const fingerprint = createHash("sha256")
-      .update(JSON.stringify(content))
-      .digest("hex");
+    const { items, isFree, freePerHour, replaces, isRemote = false } = options;
+    const { answers = null } = options;
+    const key = storedKey(options.key, isRemote);
+    const fingerprint =
+      options.fingerprint ??
+      hash(items.map(({ target, text }) => [target.kind, idOf(target), text]));
     return this.#change((db) => {
       this.#expire(db);
       const now = this.#now();
-      db.prepare(
-        `DELETE FROM request WHERE created_at < ? AND NOT EXISTS (
-           SELECT 1 FROM item WHERE request_id = request.id
-           AND state IN ('queued', 'sending'))`,
-      ).run(now - KEEP_MS);
-      const existing = db
-        .prepare("SELECT id, fingerprint FROM request WHERE key = ?")
-        .get(key);
-      if (existing) {
-        if (existing.fingerprint !== fingerprint) {
-          throw new LataError(
-            "That request_id was already used for different texts. Use a new one.",
-          );
-        }
-        return { id: existing.id as string, isNew: false };
-      }
+      const existing = this.#find(db, key, fingerprint);
+      if (existing !== null) return { id: existing, isNew: false };
       const recent = db
         .prepare(
           `SELECT count(*) AS n FROM item JOIN request r ON r.id = request_id
            WHERE r.waiting IS NULL AND r.approved = 0 AND r.created_at > ?
              AND r.id NOT IN (SELECT request_id FROM uncounted)
-             AND kind NOT IN ('notice', 'answer') AND state NOT IN ('cancelled', 'expired', 'group_changed')`,
+             AND state NOT IN ${UNSENT}`,
         )
         .get(now - HOUR_MS);
       // Clients can have different limits. None may send more than the user was
@@ -268,9 +316,13 @@ export class Outbox {
       const isOver = Number(recent?.n) + items.length > limit;
       const waiting = !isFree ? "approval" : isOver ? "hourly_limit" : null;
       // If this throws, nothing is saved and nothing is cancelled.
-      const isReplacement =
-        replaces !== undefined && this.#discard(db, replaces);
-      if (waiting) this.#checkNoneWaiting(db);
+      if (replaces !== undefined) this.#discard(db, replaces, isRemote);
+      if (waiting) this.#checkNoneWaiting(db, isRemote);
+      // By now, one that this replaces is cancelled.
+      const [first] = items;
+      if (answers && first && this.#isAnswered(db, answers, first.target)) {
+        throw new LataError(CANNOT_REPLY);
+      }
       const id = randomUUID();
       db.prepare(
         `INSERT INTO request (id, key, fingerprint, waiting, created_at, expires_at)
@@ -285,8 +337,15 @@ export class Outbox {
         if (members)
           remember.run(item.lastInsertRowid, JSON.stringify(members));
       }
-      if (isReplacement) {
-        db.prepare("INSERT INTO replacement VALUES (?)").run(id);
+      if (isRemote) db.prepare("INSERT INTO remote VALUES (?)").run(id);
+      if (answers) {
+        db.prepare("INSERT INTO reply VALUES (?, ?, ?, ?, ?)").run(
+          id,
+          answers.guid,
+          answers.rowId,
+          String(answers.date),
+          JSON.stringify(answers.handles),
+        );
       }
       if (waiting === "hourly_limit") {
         db.prepare("INSERT INTO allowance VALUES (?, ?, NULL)").run(
@@ -296,6 +355,39 @@ export class Outbox {
       }
       return { id, isNew: true };
     });
+  }
+
+  /**
+   * Whether an answer to a message is on its way, or may have gone out without
+   * showing in Messages. A text that waits for approval doesn't count: that
+   * would tell a remote agent about one from the Mac.
+   */
+  #isAnswered(
+    db: DatabaseSync,
+    { guid, date, handles }: Unanswered,
+    target: Target,
+  ): boolean {
+    const row = db
+      .prepare(
+        `SELECT 1 FROM reply p JOIN request r ON r.id = p.request_id
+         JOIN item i ON i.request_id = r.id
+         WHERE p.message = ? AND i.state <> 'failed'
+           AND i.state NOT IN ${UNSENT}
+           AND NOT (i.state = 'queued' AND r.waiting IS NOT NULL)
+         UNION
+         SELECT 1 FROM item i JOIN request r ON r.id = i.request_id
+         WHERE i.kind = ?
+           AND i.target IN (SELECT value FROM json_each(?)) AND (
+           (i.state IN ('queued', 'sending') AND r.waiting IS NULL)
+           OR (i.state = 'unconfirmed' AND i.settled_at >= ?))`,
+      )
+      .get(
+        guid,
+        target.kind,
+        JSON.stringify([idOf(target), ...handles]),
+        Date.parse(appleTimeToIso(date) ?? "") || 0,
+      );
+    return row !== undefined;
   }
 
   /** What is waiting for approval, oldest first. */
@@ -310,49 +402,46 @@ export class Outbox {
       .all() as Row[];
   }
 
-  #checkNoneWaiting(db: DatabaseSync): void {
+  #checkNoneWaiting(db: DatabaseSync, isRemote: boolean): void {
     const [other] = this.#waiting(db);
     if (!other) return;
+    if (isRemote && !this.#isRemote(db, other.id as string)) {
+      throw new LataError(
+        "Not saved, because something else is waiting for the user's approval, and only one can at a time. Try again later with the same request_id.",
+      );
+    }
     const since = new Date(Number(other.created_at)).toISOString();
     throw new LataError(
       `Not saved, because another send is waiting for the user's approval, and only one can at a time: send_id ${other.id}, ${other.texts} text(s), waiting since ${since}. Ask the user whether to deal with that one first, or discard it and go ahead with this one. Only if they choose to discard it, call again with replaces set to that send_id.`,
     );
   }
 
-  /**
-   * Cancels a request to make way for another. Returns whether the user may
-   * have been texted about it, or about one that it replaced.
-   */
-  #discard(db: DatabaseSync, id: string): boolean {
-    if (!this.#waiting(db).some((other) => other.id === id)) {
+  /** Cancels a request to make way for another. */
+  #discard(db: DatabaseSync, id: string, isRemote: boolean): void {
+    const isWaiting = this.#waiting(db).some((other) => other.id === id);
+    if (!isWaiting || (isRemote && !this.#isRemote(db, id))) {
       throw new LataError(
         "Nothing was sent or cancelled, because the send in replaces isn't waiting for approval any more. The user may have approved it. Check it with get_send_status, then call again without replaces.",
       );
     }
-    const wasAsked = db
-      .prepare(
-        `SELECT 1 FROM approval WHERE request_id = ?
-         UNION SELECT 1 FROM push WHERE request_id = ?
-         UNION SELECT 1 FROM replacement WHERE request_id = ?`,
-      )
-      .get(id, id, id);
     this.#cancel(db, id);
-    return wasAsked !== undefined;
+  }
+
+  /** Whether a request came through hilo. */
+  isRemote(id: string): boolean {
+    return this.#isRemote(this.#open(), id);
+  }
+
+  #isRemote(db: DatabaseSync, id: string): boolean {
+    const row = db.prepare("SELECT 1 FROM remote WHERE request_id = ?").get(id);
+    return row !== undefined;
   }
 
   get(id: string): Request {
     const db = this.#open();
     this.#expire(db);
     const row = db.prepare("SELECT * FROM request WHERE id = ?").get(id);
-    if (!row) throw new LataError("No send has that send_id.");
-    const notice = db
-      .prepare(
-        `SELECT i.state, r.paused FROM approval a
-         JOIN item i ON i.request_id = a.notice_id
-         JOIN request r ON r.id = a.notice_id
-         WHERE a.request_id = ?`,
-      )
-      .get(id);
+    if (!row) throw new LataError(NO_SUCH_SEND);
     const push = db
       .prepare("SELECT state, phone, asked_at FROM push WHERE request_id = ?")
       .get(id);
@@ -375,12 +464,6 @@ export class Outbox {
       paused: row.paused as Paused | null,
       createdAt: Number(row.created_at),
       expiresAt: Number(row.expires_at),
-      notice: notice
-        ? {
-            state: notice.state as ItemState,
-            problem: notice.paused as Paused | null,
-          }
-        : null,
       push: push
         ? { state: this.#pushState(push), phone: push.phone as string }
         : null,
@@ -395,25 +478,22 @@ export class Outbox {
     return db
       .prepare(
         `SELECT id FROM request WHERE id IN (
-           SELECT request_id FROM item WHERE state IN ('queued', 'sending')
-           AND kind NOT IN ('notice', 'answer'))
+           SELECT request_id FROM item WHERE state IN ('queued', 'sending'))
          ORDER BY created_at`,
       )
       .all()
       .map(({ id }) => this.get(id as string));
   }
 
-  approve(id: string, answer?: Answer): void {
+  approve(id: string): void {
     this.#change((db) => {
       this.#expire(db);
-      // The Mac and lata's text both say what else this allows.
-      const count = this.#approve(db, id, true);
-      if (count === null) {
+      // The Mac says what else this allows.
+      if (this.#approve(db, id, true) === null) {
         throw new LataError(
           "Nothing with that send_id is waiting for approval.",
         );
       }
-      if (answer) this.#answer(db, answer, count);
     });
   }
 
@@ -433,6 +513,10 @@ export class Outbox {
       )
       .run(this.#now() + EXPIRES_MS, id);
     if (changes === 0) return null;
+    // The user wants it sent, even if they have answered already.
+    db.prepare(
+      "UPDATE reply SET since = ?, message_row = NULL WHERE request_id = ?",
+    ).run(String(msToAppleTime(this.#now())), id);
     this.#closeApprovals(db);
     if (isTold) this.#allowMore(db, id);
     const queued = db
@@ -477,18 +561,15 @@ export class Outbox {
     ).run(id);
   }
 
-  /** How often the user was asked in the last hour, by text or notification. */
+  /** How many notifications have asked the user in the last hour. */
   #recentlyAsked(db: DatabaseSync): number {
-    const since = this.#now() - HOUR_MS;
     // One that failed never reached the user, so it doesn't count.
     const recent = db
       .prepare(
-        `SELECT (SELECT count(*) FROM item JOIN request r ON r.id = request_id
-             WHERE kind = 'notice' AND state <> 'failed' AND r.created_at > ?)
-           + (SELECT count(*) FROM push
-             WHERE state NOT IN ('failed', 'gone') AND asked_at > ?) AS n`,
+        `SELECT count(*) AS n FROM push
+         WHERE state NOT IN ('failed', 'gone') AND asked_at > ?`,
       )
-      .get(since, since);
+      .get(this.#now() - HOUR_MS);
     return Number(recent?.n);
   }
 
@@ -519,7 +600,7 @@ export class Outbox {
         const state = this.#pushState(last);
         if (state !== "failed" && state !== "gone") return null;
       }
-      if (this.#recentlyAsked(db) >= NOTICES_PER_HOUR) return "too_often";
+      if (this.#recentlyAsked(db) >= PUSHES_PER_HOUR) return "too_often";
       const { sealed, cancelProof, resultKey } = write();
       const latest = db.prepare("SELECT max(stamp) AS stamp FROM push").get();
       const at = Math.max(this.#now(), Number(latest?.stamp ?? 0) + 1);
@@ -658,181 +739,23 @@ export class Outbox {
   }
 
   /**
-   * Adds a text that asks the user to approve a request, unless one did or is
-   * about to. After one that certainly didn't go out, it can ask again. `write`
-   * gets the code for the reply. Returns false if there have been too many.
-   */
-  ask(
-    id: string,
-    handle: string,
-    write: (
-      code: string,
-      isReplacement: boolean,
-    ) => { text: string; sealed: Sealed },
-  ): boolean {
-    return this.#change((db) => {
-      this.#expire(db);
-      const now = this.#now();
-      const request = db
-        .prepare(
-          `SELECT expires_at FROM request WHERE id = ? AND waiting IS NOT NULL
-           AND EXISTS (SELECT 1 FROM item WHERE request_id = request.id
-             AND state = 'queued')`,
-        )
-        .get(id);
-      if (!request) return false;
-      const last = db
-        .prepare(
-          `SELECT i.state FROM approval a
-           JOIN item i ON i.request_id = a.notice_id WHERE a.request_id = ?`,
-        )
-        .get(id);
-      if (last && last.state !== "failed") return true;
-      if (this.#recentlyAsked(db) >= NOTICES_PER_HOUR) return false;
-      db.prepare("DELETE FROM approval WHERE request_id = ?").run(id);
-
-      const isUsed = db.prepare("SELECT 1 FROM approval WHERE code = ?");
-      let code: string;
-      do code = String(randomInt(1_000_000)).padStart(6, "0");
-      while (isUsed.get(code));
-      const isReplacement =
-        db.prepare("SELECT 1 FROM replacement WHERE request_id = ?").get(id) !==
-        undefined;
-      const { text, sealed } = write(code, isReplacement);
-      const noticeId = randomUUID();
-      db.prepare(
-        `INSERT INTO request (id, key, fingerprint, created_at, expires_at)
-         VALUES (?, ?, '', ?, ?)`,
-      ).run(noticeId, `notice:${randomUUID()}`, now, request.expires_at ?? now);
-      db.prepare(
-        "INSERT INTO item (request_id, kind, target, text) VALUES (?, 'notice', ?, ?)",
-      ).run(noticeId, handle, text);
-      db.prepare(
-        `INSERT INTO approval (request_id, notice_id, code, sealed_id, sealed)
-         VALUES (?, ?, ?, ?, ?)`,
-      ).run(id, noticeId, code, sealed.id, sealed.sealed);
-      return true;
-    });
-  }
-
-  /** What the user has been asked by text and hasn't answered. */
-  approvals(): OpenApproval[] {
-    const db = this.#open();
-    this.#expire(db);
-    return db
-      .prepare(
-        `SELECT a.request_id, a.code, i.guid, i.state, i.baseline, r.created_at
-         FROM approval a JOIN item i ON i.request_id = a.notice_id
-         JOIN request r ON r.id = a.notice_id
-         WHERE i.baseline IS NOT NULL AND i.state <> 'failed'`,
-      )
-      .all()
-      .map((row) => ({
-        requestId: row.request_id as string,
-        code: row.code as string,
-        noticeGuid: row.guid as string | null,
-        isSending: row.state === "sending",
-        baseline: Number(row.baseline),
-        askedAt: Number(row.created_at),
-      }));
-  }
-
-  /**
    * The encrypted content of an open approval. Strangers can cause this, so it
-   * only reads, and never makes a lata that is sending wait. What was sent to a
-   * phone is only for that phone, while it is still the paired one.
+   * only reads, and never makes a lata that is sending wait. It is only for
+   * the phone it was sent to, while that is still the paired one.
    */
   sealed(
     sealedId: string,
-    pairedPhone: () => string | null = () => null,
+    pairedPhone: () => string | null,
   ): Uint8Array | null {
     const row = this.#open()
       .prepare(
-        `SELECT sealed, phone FROM (
-           SELECT request_id, sealed_id, sealed, NULL AS phone FROM approval
-           UNION ALL SELECT request_id, sealed_id, sealed, phone FROM push)
+        `SELECT sealed, phone FROM push
          JOIN request r ON r.id = request_id
          WHERE sealed_id = ? AND r.expires_at > ?`,
       )
       .get(sealedId, this.#now());
-    if (!row?.sealed) return null;
-    if (row.phone !== null && row.phone !== pairedPhone()) return null;
+    if (!row?.sealed || row.phone !== pairedPhone()) return null;
     return row.sealed as Uint8Array;
-  }
-
-  /** What is being sent for agents. chat.db may have it before lata knows. */
-  textsBeingSent(): string[] {
-    return this.#open()
-      .prepare(
-        `SELECT text FROM item WHERE state = 'sending' AND text IS NOT NULL
-         AND kind NOT IN ('notice', 'answer')`,
-      )
-      .all()
-      .map(({ text }) => text as string);
-  }
-
-  /** Cancels a request, unless it was approved in the meantime. */
-  decline(id: string, answer?: Answer): void {
-    this.#change((db) => {
-      const waiting = db
-        .prepare("SELECT 1 FROM request WHERE id = ? AND waiting IS NOT NULL")
-        .get(id);
-      if (!waiting) return;
-      const count = this.#cancel(db, id);
-      if (answer) this.#answer(db, answer, count);
-    });
-  }
-
-  /** The last text that asked for approval, if it was recent. */
-  lastAsked(): Asked | null {
-    const row = this.#open()
-      .prepare(
-        `SELECT i.guid, i.state, i.baseline, r.created_at
-         FROM item i JOIN request r ON r.id = i.request_id
-         WHERE i.kind = 'notice' AND i.baseline IS NOT NULL
-           AND i.state <> 'failed' AND r.created_at > ?
-         ORDER BY i.id DESC LIMIT 1`,
-      )
-      .get(this.#now() - REPLY_MS);
-    if (!row) return null;
-    return {
-      noticeGuid: row.guid as string | null,
-      isSending: row.state === "sending",
-      baseline: Number(row.baseline),
-      askedAt: Number(row.created_at),
-    };
-  }
-
-  /** Answers a reply that changed nothing. `text` gets how many texts wait. */
-  answer(answer: Answer): void {
-    this.#change((db) => {
-      const [waiting] = this.#waiting(db);
-      this.#answer(db, answer, Number(waiting?.texts ?? 0));
-    });
-  }
-
-  isAnswered(guid: string): boolean {
-    const row = this.#open()
-      .prepare("SELECT 1 FROM request WHERE key = ?")
-      .get(`answer:${guid}`);
-    return row !== undefined;
-  }
-
-  /** The key makes sure that two processes don't both answer. */
-  #answer(db: DatabaseSync, answer: Answer, count: number): void {
-    const now = this.#now();
-    const id = randomUUID();
-    const { changes } = db
-      .prepare(
-        `INSERT OR IGNORE INTO request
-           (id, key, fingerprint, created_at, expires_at)
-         VALUES (?, ?, '', ?, ?)`,
-      )
-      .run(id, `answer:${answer.guid}`, now, now + ANSWER_MS);
-    if (changes === 0) return;
-    db.prepare(
-      "INSERT INTO item (request_id, kind, target, text) VALUES (?, 'answer', ?, ?)",
-    ).run(id, answer.handle, answer.text(count));
   }
 
   /**
@@ -844,16 +767,29 @@ export class Outbox {
     return this.#change((db) => this.#cancel(db, id));
   }
 
+  /** Cancels what came through hilo. Returns how many texts. */
+  cancelRemote(): number {
+    return this.#change((db) =>
+      db
+        .prepare("SELECT request_id AS id FROM remote")
+        .all()
+        .reduce((sum, { id }) => sum + this.#cancel(db, id as string), 0),
+    );
+  }
+
   #cancel(db: DatabaseSync, id: string | null): number {
     // A text being sent can't be stopped, but this stops its fallback.
     db.prepare(
       "UPDATE request SET paused = 'by_user' WHERE id = coalesce(?, id)",
     ).run(id);
+    // If it certainly isn't sent, this stops it from going back in the queue.
+    db.prepare(
+      "INSERT OR IGNORE INTO cancelled SELECT id FROM request WHERE id = coalesce(?, id)",
+    ).run(id);
     const { changes } = db
       .prepare(
         `UPDATE item SET state = 'cancelled', text = NULL, settled_at = ?
-         WHERE request_id = coalesce(?, request_id) AND state = 'queued'
-           AND kind NOT IN ('notice', 'answer')`,
+         WHERE request_id = coalesce(?, request_id) AND state = 'queued'`,
       )
       .run(this.#now(), id);
     this.#closeApprovals(db);
@@ -861,14 +797,8 @@ export class Outbox {
     return Number(changes);
   }
 
-  /** Forgets approvals that are no longer needed, and texts about them. */
+  /** Forgets approvals that are no longer needed. */
   #closeApprovals(db: DatabaseSync): void {
-    db.exec(
-      `DELETE FROM approval WHERE NOT EXISTS (
-         SELECT 1 FROM request r JOIN item i ON i.request_id = r.id
-         WHERE r.id = approval.request_id AND r.waiting IS NOT NULL
-           AND i.state = 'queued')`,
-    );
     // The rest of the row still counts toward the hourly limit.
     db.exec(
       `UPDATE push SET sealed = NULL, cancel_proof = NULL
@@ -884,19 +814,17 @@ export class Outbox {
          SELECT 1 FROM request r WHERE r.id = push.request_id
            AND r.approved = 1 AND r.expires_at > ?)`,
     ).run(this.#now() - FOLLOW_MS);
-    db.prepare(
-      `UPDATE item SET state = 'cancelled', text = NULL, settled_at = ?
-       WHERE kind = 'notice' AND state = 'queued'
-         AND request_id NOT IN (SELECT notice_id FROM approval)`,
-    ).run(this.#now());
   }
 
   /** Whether to try another service, after a text has failed. */
   canRetry(item: Item): boolean {
     const request = this.#open()
-      .prepare("SELECT paused FROM request WHERE id = ?")
+      .prepare(
+        `SELECT 1 FROM request WHERE id = ? AND paused IS NOT 'by_user'
+         AND id NOT IN (SELECT request_id FROM cancelled)`,
+      )
       .get(item.requestId);
-    return request?.paused !== "by_user";
+    return request !== undefined;
   }
 
   pause(id: string, reason: Paused): void {
@@ -914,6 +842,48 @@ export class Outbox {
   }
 
   /**
+   * Whether this process is the one that sends. Only one does at a time, because
+   * macOS can let one control Messages and not another. The main one takes the
+   * job from any other, which then finishes only what it has begun. Another can
+   * have it once the one that does it has stopped. What one wasn't allowed to
+   * do, the next one tries again.
+   */
+  takeJob(owner: string, isMain: boolean): boolean {
+    return this.#change((db) => {
+      const now = this.#now();
+      const row = db.prepare("SELECT * FROM sender").get();
+      // Also in case the clock was set back.
+      const age = row ? Math.abs(now - Number(row.touched_at)) : 0;
+      if (row?.owner === owner) {
+        if (age < SENDER_TOUCH_MS) return true;
+      } else if (row && age < SENDER_STALE_MS) {
+        if (!isMain || row.is_main === 1) return false;
+      }
+      db.prepare("INSERT OR REPLACE INTO sender VALUES (1, ?, ?, ?)").run(
+        owner,
+        isMain ? 1 : 0,
+        now,
+      );
+      if (row?.owner !== owner) {
+        db.exec(
+          `UPDATE request SET paused = NULL
+           WHERE paused IN ('not_permitted', 'messages_unreadable')
+             AND EXISTS (SELECT 1 FROM item WHERE request_id = request.id
+               AND state = 'queued')`,
+        );
+      }
+      return true;
+    });
+  }
+
+  /** Lets another process send right away. */
+  leaveJob(owner: string): void {
+    this.#change((db) =>
+      db.prepare("DELETE FROM sender WHERE owner = ?").run(owner),
+    );
+  }
+
+  /**
    * Takes the next text to send, if it is time for one. Single texts go ahead
    * of batches. A request can have only so many texts without a result yet, so
    * that a batch can't run far ahead of its failures.
@@ -925,9 +895,11 @@ export class Outbox {
       if (this.#isWaiting(db)) return null;
       const row = db
         .prepare(
-          `SELECT i.*, a.members FROM item i
+          `SELECT i.*, a.members, reply.since, reply.message_row,
+             reply.handles FROM item i
            JOIN request r ON r.id = i.request_id
            LEFT JOIN audience a ON a.item_id = i.id
+           LEFT JOIN reply ON reply.request_id = r.id
            WHERE i.state = 'queued' AND r.waiting IS NULL AND r.paused IS NULL
              AND (SELECT count(*) FROM item WHERE request_id = r.id
                   AND state = 'sending') < ?
@@ -936,8 +908,7 @@ export class Outbox {
                SELECT 1 FROM item same WHERE same.state = 'sending'
                AND same.kind = i.kind AND same.target = i.target
                AND same.text = i.text)
-           ORDER BY i.kind <> 'answer',
-             (SELECT count(*) FROM item WHERE request_id = r.id) > 1,
+           ORDER BY (SELECT count(*) FROM item WHERE request_id = r.id) > 1,
              r.created_at, i.id
            LIMIT 1`,
         )
@@ -983,7 +954,10 @@ export class Outbox {
     });
   }
 
-  /** Puts back a text that certainly wasn't sent. A reason pauses its request. */
+  /**
+   * Puts back a text that certainly wasn't sent. A reason pauses its request,
+   * unless another process sends by now, which may not have that problem.
+   */
   release(item: Item, owner: string, reason: Paused | null): void {
     this.#change((db) => {
       const { changes } = db
@@ -992,34 +966,29 @@ export class Outbox {
            WHERE id = ? AND owner = ? AND state = 'sending'`,
         )
         .run(item.id, owner);
-      if (changes === 1 && reason) this.#pause(db, item.requestId, reason);
+      this.#dropCancelled(db);
+      const sender = db.prepare("SELECT owner FROM sender").get();
+      const isOurs = !sender || sender.owner === owner;
+      if (changes === 1 && reason && isOurs) {
+        this.#pause(db, item.requestId, reason);
+      }
     });
   }
 
-  /**
-   * Gives up on a text that certainly wasn't sent. A reason says why the user
-   * couldn't be asked by text. Such a text never waits for the problem to be
-   * fixed, because nobody would see that it was stuck.
-   */
+  /** Gives up on a text that wasn't sent, and no longer may be. */
   drop(
     item: Item,
     owner: string,
-    state: "failed" | "group_changed",
-    reason: Paused | null = null,
+    state: "group_changed" | "already_answered",
   ): void {
-    this.#change((db) => {
-      const { changes } = db
+    this.#change((db) =>
+      db
         .prepare(
           `UPDATE item SET state = ?, text = NULL, settled_at = ?
            WHERE id = ? AND owner = ? AND state = 'sending'`,
         )
-        .run(state, this.#now(), item.id, owner);
-      if (changes === 0 || reason === null) return;
-      db.prepare("UPDATE request SET paused = ? WHERE id = ?").run(
-        reason,
-        item.requestId,
-      );
-    });
+        .run(state, this.#now(), item.id, owner),
+    );
   }
 
   /** Records a result, and pauses the request if too many have gone wrong. */
@@ -1081,7 +1050,10 @@ export class Outbox {
       const now = this.#now();
       const stale = db
         .prepare(
-          "SELECT * FROM item WHERE state = 'sending' AND touched_at < ?",
+          `SELECT item.*, reply.since, reply.message_row, reply.handles
+           FROM item
+           LEFT JOIN reply USING (request_id)
+           WHERE state = 'sending' AND touched_at < ?`,
         )
         .all(now - STALE_MS)
         .map((row) => toItem(row as Row))
@@ -1093,6 +1065,7 @@ export class Outbox {
         if (baseline === null) update.run("queued", null, now, id);
         else update.run("sending", owner, now, id);
       }
+      this.#dropCancelled(db);
       return stale.filter(({ baseline }) => baseline !== null);
     });
   }
@@ -1122,15 +1095,36 @@ export class Outbox {
     return now < end;
   }
 
+  /** For texts that came back to the queue after the user cancelled them. */
+  #dropCancelled(db: DatabaseSync): void {
+    db.prepare(
+      `UPDATE item SET state = 'cancelled', text = NULL, settled_at = ?
+       WHERE state = 'queued'
+         AND request_id IN (SELECT request_id FROM cancelled)`,
+    ).run(this.#now());
+  }
+
+  /**
+   * What the user paused stays so, because lata can end other pauses. The user
+   * can also pause while the last text is being sent, in case it comes back.
+   */
   #pause(db: DatabaseSync, id: string, reason: Paused): void {
     db.prepare(
-      `UPDATE request SET paused = ? WHERE id = ? AND EXISTS (
-         SELECT 1 FROM item WHERE request_id = request.id AND state = 'queued')`,
+      `UPDATE request SET paused = ?1
+       WHERE id = ?2 AND paused IS NOT 'by_user' AND EXISTS (
+         SELECT 1 FROM item WHERE request_id = request.id AND (
+           state = 'queued' OR (state = 'sending' AND ?1 = 'by_user')))`,
     ).run(reason, id);
   }
 
   #expire(db: DatabaseSync): void {
     const now = this.#now();
+    // Texts from an earlier version to the user, about approving. They can hold
+    // a key and a code, so they must never go out now.
+    db.exec(
+      `DELETE FROM request WHERE id IN (
+         SELECT request_id FROM item WHERE kind IN ('notice', 'answer'))`,
+    );
     db.prepare(
       `UPDATE item SET state = 'expired', text = NULL, settled_at = ?
        WHERE state = 'queued' AND request_id IN (

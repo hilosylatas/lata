@@ -1,12 +1,14 @@
 import type { Config } from "../config.ts";
+import { normalizeHandle } from "../contacts/normalize.ts";
 import { decodeChatId } from "../cursor.ts";
 import {
   type Chat,
   chatByGuid,
   chatParticipants,
-  directChats,
+  hasMessageSince,
   lastUsed,
   messagesInChat,
+  ownAddresses,
 } from "../db/queries.ts";
 import { appleTimeToIso, msToAppleTime } from "../decode/timestamp.ts";
 import { LataError } from "../errors.ts";
@@ -14,9 +16,9 @@ import { isNoise } from "../filters.ts";
 import { parseRecipient, type Recipients } from "../recipients.ts";
 import { Senders } from "../senders.ts";
 import { MAX_SCAN, type ToolContext } from "../tools/messages.ts";
-import { readAnswer } from "./approval.ts";
+import { chatsOf, isAnsweredSince } from "./answered.ts";
 import type { Target } from "./messages-app.ts";
-import { OwnAddresses } from "./own-addresses.ts";
+import type { Unanswered } from "./outbox.ts";
 import type { Person, Recipient } from "./recipient.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -78,16 +80,17 @@ export class SendPolicy {
   readonly #recipients: Recipients;
   readonly #senders: Senders;
   readonly #replyMs: number;
-  readonly #canApproveByText: boolean;
-  readonly #own: OwnAddresses;
+  readonly #historyDays: number | null;
 
   constructor(
     config: Pick<
       Config,
-      "allowedSendersPath" | "approval" | "defaultCountryCode" | "sendReplyDays"
+      "allowedSendersPath" | "defaultCountryCode" | "sendReplyDays"
     >,
     context: ToolContext,
     recipients: Recipients,
+    /** How many days back the agent can read. Null if there is no limit. */
+    historyDays: number | null = null,
   ) {
     this.#context = context;
     this.#recipients = recipients;
@@ -98,12 +101,7 @@ export class SendPolicy {
       context.contacts,
     );
     this.#replyMs = config.sendReplyDays * DAY_MS;
-    this.#canApproveByText = config.approval !== null;
-    this.#own = new OwnAddresses(
-      context.chatDb,
-      config.approval?.notify ?? null,
-      config.defaultCountryCode,
-    );
+    this.#historyDays = historyDays;
   }
 
   /** Accepts a chat_id, phone number or email. */
@@ -111,8 +109,17 @@ export class SendPolicy {
     const { chatDb, chatFilter, defaultCountryCode } = this.#context;
     const guid = decodeChatId(to);
     if (guid !== null) {
-      const chat = chatDb.read((db) => chatByGuid(db, guid));
-      if (!chat || !chatFilter.allows(chat)) {
+      const days = this.#historyDays;
+      const chat = chatDb.read((db) => {
+        const found = chatByGuid(db, guid);
+        const allowed = found && chatFilter.allows(found) ? found : null;
+        if (days === null) return allowed;
+        // As in get_conversation: a guessed id must not reveal a quiet chat.
+        const oldest = msToAppleTime(Date.now() - days * DAY_MS);
+        const isRecent = hasMessageSince(db, allowed?.rowId ?? -1, oldest);
+        return isRecent ? allowed : null;
+      });
+      if (!chat) {
         throw new LataError(
           "Chat not found. Pass a chat_id from list_messages_since.",
         );
@@ -126,30 +133,11 @@ export class SendPolicy {
   #person(raw: string): Target {
     const { chatFilter, defaultCountryCode } = this.#context;
     const handle = parseRecipient(raw, defaultCountryCode);
-    if (this.#canApproveByText && this.#own.all().has(handle)) {
-      throw new LataError(
-        "Agents can't text the user's own number or email, because the user approves texts by replying there.",
-      );
-    }
     const chat = { guid: "", identifier: handle, isGroup: false };
     if (chatFilter.denies(chat)) {
       throw new LataError("The user doesn't allow texts to this recipient.");
     }
     return { kind: "person", handle };
-  }
-
-  /**
-   * Refuses a text to the user that would look like the user's own answer.
-   * This applies even if approving by text is off here, because another client
-   * that shares the outbox can have it on.
-   */
-  checkNotAnswer(target: Target, text: string): void {
-    if (target.kind !== "person" || readAnswer(text) === null) return;
-    if (this.#own.all().has(target.handle)) {
-      throw new LataError(
-        "Agents can't text the user something that looks like an answer to an approval request.",
-      );
-    }
   }
 
   /** Who is in a group now. Null for a person. */
@@ -162,34 +150,63 @@ export class SendPolicy {
     );
   }
 
-  /** Whether an agent can text them without approval. */
-  isFree(target: Target): boolean {
-    const { chatDb, chatFilter } = this.#context;
+  /** Whether the user lets agents text them, or all in a group, at any time. */
+  isAllowed(target: Target): boolean {
+    const people =
+      target.kind === "person" ? [target.handle] : (this.members(target) ?? []);
+    return people.length > 0 && this.#recipients.includesAll(people);
+  }
+
+  /**
+   * The message that a reply would answer: the latest from someone known, if it
+   * is recent and the user, or an agent, hasn't written there since.
+   */
+  unanswered(target: Target): Unanswered | null {
+    const { chatDb, chatFilter, contacts, defaultCountryCode } = this.#context;
+    let isKnown: ReturnType<Senders["check"]>;
+    try {
+      isKnown = this.#senders.check();
+    } catch (error) {
+      // Contacts can't be read, so nobody is known. The user can approve.
+      if (error instanceof LataError) return null;
+      throw error;
+    }
+    // An agent mustn't answer what is too old for it to read.
+    const readableMs = (this.#historyDays ?? Number.POSITIVE_INFINITY) * DAY_MS;
+    const oldest = msToAppleTime(
+      Date.now() - Math.min(this.#replyMs, readableMs),
+    );
+    const handles =
+      target.kind === "person" ? contacts.samePerson(target.handle) : [];
     return chatDb.read((db) => {
-      const chats = this.#chats(db, target);
-      const people =
-        target.kind === "person"
-          ? [target.handle]
-          : chats.flatMap((chat) => chatParticipants(db, chat.rowId));
-      if (people.length > 0 && this.#recipients.includesAll(people)) {
-        return true;
-      }
-      let isKnown: ReturnType<Senders["check"]>;
-      try {
-        isKnown = this.#senders.check();
-      } catch (error) {
-        // Contacts can't be read, so nobody is known. The user can approve.
-        if (error instanceof LataError) return false;
-        throw error;
-      }
-      const since = msToAppleTime(Date.now() - this.#replyMs);
-      return chats
+      // What the user or an agent sends to the user also comes back as received.
+      // It goes through every message, so only if there is something to check.
+      let own: Set<string> | undefined;
+      const normalize = (raw: string) =>
+        normalizeHandle(raw, defaultCountryCode);
+      const isOwn = (sender: string | null) => {
+        own ??= new Set(ownAddresses(db).map(normalize));
+        return sender !== null && own.has(normalize(sender));
+      };
+      const [latest] = this.#chats(db, target)
         .filter((chat) => chatFilter.allows(chat))
-        .some((chat) =>
-          messagesInChat(db, chat.rowId, null, since, MAX_SCAN).some(
-            (row) => !row.isFromMe && !isNoise(row) && isKnown(row.sender),
-          ),
-        );
+        .flatMap((chat) =>
+          messagesInChat(db, chat.rowId, null, oldest, MAX_SCAN),
+        )
+        .filter(
+          (row) =>
+            !row.isFromMe &&
+            !isNoise(row) &&
+            isKnown(row.sender) &&
+            !isOwn(row.sender),
+        )
+        .sort((a, b) => Number(b.date - a.date) || b.rowId - a.rowId);
+      if (!latest) return null;
+      const { guid, date, rowId } = latest;
+      const message = { guid, date, rowId, handles };
+      return isAnsweredSince(db, target, message, defaultCountryCode)
+        ? null
+        : message;
     });
   }
 
@@ -224,9 +241,7 @@ export class SendPolicy {
     });
   }
 
-  #chats(db: Parameters<typeof chatByGuid>[0], target: Target): Chat[] {
-    if (target.kind === "person") return directChats(db, target.handle);
-    const chat = chatByGuid(db, target.guid);
-    return chat ? [chat] : [];
+  #chats(db: Parameters<typeof chatsOf>[0], target: Target): Chat[] {
+    return chatsOf(db, target, this.#context.defaultCountryCode);
   }
 }
