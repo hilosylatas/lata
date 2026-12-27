@@ -88,6 +88,8 @@ When something needs your approval, your agent asks you on the Mac first, if it 
 
 This works for every client that launches lata with sending on, without more settings. lata sends at most 5 notifications an hour. Approved texts go out only while lata is running.
 
+A Focus can silence these notifications, so allow lata in its settings if you want them to get through. A paired Apple Watch can show them, but you answer on the phone.
+
 If notifications stop, run `npm run phone -- test`. It says whether you need to pair the phone again. You also need to if your hilo's hostname changes.
 
 One phone can be paired at a time, and pairing another replaces it. If you lose the phone, run `npm run phone -- remove`. Old passkeys stay in your password manager, but lata no longer accepts them.
