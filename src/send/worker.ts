@@ -276,7 +276,8 @@ export class SendWorker {
       return null;
     }
     if (answer === "not_found") {
-      return { outcome: "failed", service, guid: null };
+      // Keeps the message that failed, in case the user has Messages try it again.
+      return failed ?? { outcome: "failed", service, guid: null };
     }
     return UNCONFIRMED;
   }

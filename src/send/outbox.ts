@@ -298,9 +298,12 @@ export class Outbox {
       if (existing !== null) return { id: existing, isNew: false };
       const recent = db
         .prepare(
+          // Also what hasn't gone out yet, however old. Otherwise a backlog
+          // could go out all at once.
           `SELECT count(*) AS n FROM item JOIN request r ON r.id = request_id
-           WHERE r.waiting IS NULL AND r.approved = 0 AND r.created_at > ?
+           WHERE r.waiting IS NULL AND r.approved = 0
              AND r.id NOT IN (SELECT request_id FROM uncounted)
+             AND (state IN ('queued', 'sending') OR touched_at > ?)
              AND state NOT IN ${UNSENT}`,
         )
         .get(now - HOUR_MS);
@@ -529,7 +532,7 @@ export class Outbox {
 
   /**
    * Starts a new count for the hourly limit, if this waited for that. It marks
-   * what was sent until now, instead of comparing times, so that setting the
+   * what was added until now, instead of comparing times, so that setting the
    * clock back can't lift the limit.
    */
   #allowMore(db: DatabaseSync, id: string): void {
@@ -542,10 +545,10 @@ export class Outbox {
     db.prepare(
       "UPDATE allowance SET approved_at = iif(request_id = ?, ?, NULL)",
     ).run(id, now);
-    db.prepare(
+    db.exec(
       `INSERT OR IGNORE INTO uncounted SELECT id FROM request
-       WHERE waiting IS NULL AND approved = 0 AND created_at > ?`,
-    ).run(now - HOUR_MS);
+       WHERE waiting IS NULL AND approved = 0`,
+    );
   }
 
   /**
