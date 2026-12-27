@@ -49,7 +49,7 @@ lata enforces these limits itself, so breaking into hilo's front end doesn't lif
 
 Each call is logged with its time, tool and message counts, without content, names or numbers. Invalid calls are logged too, and count toward the limit. Once the limit is reached, only the first refusal is logged.
 
-If you [approve from your phone](configuration.md#approve-from-your-phone), the page can fetch what is waiting, encrypted. A paired phone also sends your answers this way. lata approves only with your passkey's signature, and cancels only with a proof that hilo can't make. Neither counts as a call. lata allows 20 lookups and 10 answers a minute, and logs at most one line a minute about each.
+If you [approve from your phone](configuration.md#approve-from-your-phone), the page can fetch what is waiting, encrypted. A paired phone also sends your answers this way. lata approves only with your passkey's signature, and cancels only with a proof that hilo can't make. Neither counts as a call. While your approved texts go out, the app also asks how many were sent. lata allows 20 lookups, 10 answers and 30 of those questions a minute, and logs at most one line a minute about each.
 
 ## Other programs on your Mac
 

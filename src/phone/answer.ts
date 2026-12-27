@@ -1,8 +1,12 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import type { ChatDb } from "../db/connection.ts";
 import type { Outbox } from "../send/outbox.ts";
+import { countProgress, type Progress } from "../send/progress.ts";
+import { currentStates } from "../send/verify.ts";
 import { pairingResultKey, readPairing } from "./pairing.ts";
 import { isApprovedBy } from "./passkey.ts";
+import type { StoppedSends } from "./stopped.ts";
 import type { PhoneStore } from "./store.ts";
 
 // Answers from the phone come through hilo's front end, which isn't trusted. It
@@ -12,6 +16,10 @@ import type { PhoneStore } from "./store.ts";
 export type AnswerResult =
   | { result: "approved" | "cancelled"; count: number; proof: string }
   | { result: "paired"; proof: string }
+  | { result: "refused" | "gone" };
+
+export type ProgressResult =
+  | { result: "progress"; progress: Progress; proof: string }
   | { result: "refused" | "gone" };
 
 const field = z.string().max(8192);
@@ -26,13 +34,26 @@ const schema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("cancel"), proof: field }),
   z.strictObject({ action: z.literal("pair"), sealed: field }),
 ]);
+const questionSchema = z.strictObject({
+  /** Random, so that hilo can't answer with an earlier reply. */
+  nonce: z.string().regex(/^[\w-]{22}$/),
+  proof: field,
+});
 
-function parse(answer: string) {
+function parse<T>(schema: z.ZodType<T>, text: string): T | null {
   try {
-    return schema.safeParse(JSON.parse(answer)).data ?? null;
+    return schema.safeParse(JSON.parse(text)).data ?? null;
   } catch {
     return null;
   }
+}
+
+interface Sources {
+  outbox: Outbox;
+  phones: PhoneStore;
+  /** Knows what became of each text, also after lata stopped watching it. */
+  chatDb: ChatDb;
+  stopped: StoppedSends;
 }
 
 function isSame(a: string, b: string): boolean {
@@ -73,13 +94,44 @@ function takePairing(
   return isSamePhone ? paired(current.secret) : { result: "gone" };
 }
 
+/** How sending goes, for the phone that approved it. Changes nothing. */
+export function tellProgress(
+  { outbox, phones, chatDb, stopped }: Sources,
+  id: string,
+  text: string,
+): ProgressResult {
+  const question = parse(questionSchema, text);
+  if (!question) return { result: "refused" };
+  const { nonce, proof } = question;
+  const batch = outbox.followed(id);
+  if (!batch || phones.paired()?.credential.id !== batch.phone) {
+    return { result: "gone" };
+  }
+  const { resultKey, texts, isPaused } = batch;
+  if (!isSame(proof, prove(resultKey, `ask ${nonce}`))) {
+    return { result: "refused" };
+  }
+  const known = texts.map((text) => ({
+    guid: text.guid,
+    state: stopped.stateOf(text),
+  }));
+  const progress = countProgress(currentStates(chatDb, known), isPaused);
+  const { sent, failed, unclear, waiting, is_paused } = progress;
+  const signed = ["progress", nonce, sent, failed, unclear, waiting, is_paused];
+  return {
+    result: "progress",
+    progress,
+    proof: prove(resultKey, signed.join(" ")),
+  };
+}
+
 /** `id` is that of an encrypted batch, or of a pairing. */
 export function takeAnswer(
-  { outbox, phones }: { outbox: Outbox; phones: PhoneStore },
+  { outbox, phones }: Pick<Sources, "outbox" | "phones">,
   id: string,
   text: string,
 ): AnswerResult {
-  const answer = parse(text);
+  const answer = parse(schema, text);
   if (!answer) return { result: "refused" };
   if (answer.action === "pair") return takePairing(phones, id, answer.sealed);
   const batch = outbox.pushed(id);

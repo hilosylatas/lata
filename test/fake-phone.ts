@@ -93,6 +93,13 @@ export const batchProof = (key: string, result: string) =>
     "base64url",
   );
 
+/** Asks how sending goes, as the app does. */
+export const askProgress = (key: string, nonce = "n".repeat(22)) =>
+  JSON.stringify({
+    nonce,
+    proof: batchProof(key, `ask ${nonce}`),
+  });
+
 export function pairProof(secret: string): string {
   const key = hkdfSync(
     "sha256",

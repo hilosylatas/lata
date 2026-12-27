@@ -1,6 +1,5 @@
 import type { Config } from "../config.ts";
 import { encodeChatId } from "../cursor.ts";
-import { type MessageRow, messageByGuid } from "../db/queries.ts";
 import { LataError } from "../errors.ts";
 import type { SendPush } from "../phone/push.ts";
 import type { Phone, PhoneStore } from "../phone/store.ts";
@@ -23,7 +22,7 @@ import type {
 } from "./outbox.ts";
 import { checkText, type SendPolicy } from "./policy.ts";
 import { formatRecipient, type Recipient } from "./recipient.ts";
-import { outcomeOf } from "./verify.ts";
+import { currentStates } from "./verify.ts";
 
 export interface SendStatus {
   send_id: string;
@@ -321,20 +320,12 @@ export class SendService {
 
   /** Messages can mark a text delivered, or failed, long after sending it. */
   #refresh(request: Request): Request {
-    const items = request.items.map((item): Item => {
-      if (item.guid === null || item.state === "delivered") return item;
-      const guid = item.guid;
-      let row: MessageRow | null;
-      try {
-        row = this.#context.chatDb.read((db) => messageByGuid(db, guid));
-      } catch {
-        // The last known result is still useful.
-        return item;
-      }
-      const outcome = row && outcomeOf(row);
-      if (!outcome || outcome === item.state) return item;
-      this.#outbox.correct(item, outcome);
-      return { ...item, state: outcome };
+    const states = currentStates(this.#context.chatDb, request.items);
+    const items = request.items.map((item, index): Item => {
+      const state = states[index] ?? item.state;
+      if (state === item.state) return item;
+      this.#outbox.correct(item, state);
+      return { ...item, state };
     });
     return { ...request, items };
   }

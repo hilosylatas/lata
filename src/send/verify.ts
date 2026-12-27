@@ -1,9 +1,16 @@
 import type { DatabaseSync } from "node:sqlite";
 import { normalizeHandle } from "../contacts/normalize.ts";
-import { chatByRowId, type MessageRow, messagesAfter } from "../db/queries.ts";
+import type { ChatDb } from "../db/connection.ts";
+import {
+  chatByRowId,
+  type MessageRow,
+  messageByGuid,
+  messagesAfter,
+} from "../db/queries.ts";
 import { isNoise } from "../filters.ts";
 import { messageText } from "../tools/messages.ts";
 import type { Target } from "./messages-app.ts";
+import type { Item } from "./outbox.ts";
 
 const MAX_ROWS = 1000;
 
@@ -17,6 +24,33 @@ export function outcomeOf(
   if (row.isDelivered) return "delivered";
   if (row.isSent) return row.hasError ? "unconfirmed" : "sent";
   return row.hasError ? "failed" : null;
+}
+
+/**
+ * What became of each text by now. Messages can mark one delivered, or failed,
+ * long after sending it. Only one that lata found in Messages can change.
+ */
+export function currentStates(
+  chatDb: ChatDb,
+  texts: Pick<Item, "guid" | "state">[],
+): Item["state"][] {
+  const known = texts.map(({ state }) => state);
+  const canChange = ({ guid, state }: (typeof texts)[number]) =>
+    guid !== null && state !== "delivered";
+  if (!texts.some(canChange)) return known;
+  try {
+    // One read for all, because each one can wait seconds for a locked file.
+    return chatDb.read((db) =>
+      texts.map((text) => {
+        if (text.guid === null || !canChange(text)) return text.state;
+        const row = messageByGuid(db, text.guid);
+        return (row && outcomeOf(row)) ?? text.state;
+      }),
+    );
+  } catch {
+    // The last known results are still useful.
+    return known;
+  }
 }
 
 /**
