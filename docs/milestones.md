@@ -171,6 +171,6 @@ When approving a single text in the [app](design.md#allow-a-recipient-while-appr
 - [x] lata adds the recipient that it has for that text, and only if the passkey signed that choice
 - [x] Agents can't ask for this, or check the box
 - [x] The hourly limit still applies, and the user can remove the recipient on the Mac
-- [ ] Live test with a person and a group
+- [x] Live test with a person and a group
 
 **Done when:** the user checks the box while approving a text on the phone, and the next text to that person goes out without approval.
