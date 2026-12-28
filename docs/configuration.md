@@ -66,6 +66,8 @@ Agents can then read that sender's texts, including those already received. If [
 
 If an agent asks for this, you confirm it on the Mac or, if you [paired one](#approve-from-your-phone), on your phone. Agents that connect through [`hilo`](https://github.com/hilosylatas/hilo) can ask only on your phone, and only about someone who wrote recently. If you tap **Don't allow**, agents can't ask about that sender again for a day.
 
+If the phone can't open a request, or you want it out of the way, run `npm run senders -- cancel`. That allows nobody, and agents can ask again.
+
 ## Send texts
 
 Set `LATA_SEND=on` for the MCP client that launches `lata`. The first time `lata` sends, macOS asks whether that app may control Messages.

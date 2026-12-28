@@ -155,7 +155,7 @@ An agent can ask to allow a sender, and the user can confirm it in the [app](des
 - [x] Change the list only with the passkey's signature
 - [x] Show only a valid number, short code or email, so that an agent can't add its own wording
 - [x] Share the limits on sends waiting for approval: one request at a time, and 5 notifications an hour. A send takes the place of a sender
-- [ ] Live test: allow a sender from the phone, and decline one
+- [x] Live test: a cloud agent asked about two senders. Allowing one on the phone showed the texts that were withheld, and after declining the other, asking again didn't notify the phone
 
 Removing a sender needs no approval, because it only narrows what agents can read.
 

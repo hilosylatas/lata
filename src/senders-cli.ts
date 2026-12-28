@@ -2,6 +2,7 @@
 //   npm run senders -- list
 //   npm run senders -- allow "+1 555 010 0001"
 //   npm run senders -- remove "+1 555 010 0001"
+//   npm run senders -- cancel    ends what the phone was asked, without an answer
 import { existsSync } from "node:fs";
 import { loadConfig } from "./config.ts";
 import { AddressBook } from "./contacts/address-book.ts";
@@ -28,18 +29,28 @@ function allow(raw: string): string {
   return sender;
 }
 
+function cancel(): void {
+  const wasWaiting =
+    existsSync(config.outboxPath) &&
+    new Outbox(config.outboxPath).cancelSenders();
+  if (!wasWaiting) throw new LataError("No sender is waiting for an answer.");
+}
+
 const [command, sender, ...rest] = process.argv.slice(2);
 
 try {
   if (command === "list" && sender === undefined) {
     for (const entry of senders.list()) console.log(entry.sender);
+  } else if (command === "cancel" && sender === undefined) {
+    cancel();
+    console.log("Cancelled. Agents can ask about that sender again.");
   } else if (command === "allow" && sender && rest.length === 0) {
     console.log(`Allowed ${allow(sender)}`);
   } else if (command === "remove" && sender && rest.length === 0) {
     console.log(`Removed ${senders.remove(sender).sender}`);
   } else {
     console.error(
-      'Usage: npm run senders -- list | allow "<sender>" | remove "<sender>"',
+      'Usage: npm run senders -- list | allow "<sender>" | remove "<sender>" | cancel',
     );
     process.exitCode = 2;
   }

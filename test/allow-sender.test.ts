@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createDecipheriv } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -346,6 +347,67 @@ test("allowing on the Mac ends what the phone was asked, or answered", async (t)
   mac.allow(STRANGER);
   s.senders.remove(STRANGER);
   assert.equal((await allow()).state, "waiting_for_approval");
+});
+
+test("cancelling on the Mac allows nobody, and agents can ask again", async (t) => {
+  const s = setUp(t);
+  const phone = pairedPhone(s.phones);
+  s.fixture.message({ ...s.stranger, text: "hi" });
+  s.fixture.message({ ...s.other, text: "hi" });
+  const { allow } = await s.connect();
+  const cancelOnMac = () =>
+    spawnSync(process.execPath, ["src/senders-cli.ts", "cancel"], {
+      env: s.fixture.env,
+      encoding: "utf8",
+    });
+  assert.equal(cancelOnMac().status, 1);
+  await allow();
+  const { id } = s.last();
+  assert.equal(cancelOnMac().status, 0);
+  assert.equal(cancelOnMac().status, 1);
+  assert.deepEqual(s.answer(id, phone.approve(id)), { result: "gone" });
+  assert.deepEqual(s.allowed(), []);
+  assert.equal((await allow(OTHER)).state, "waiting_for_approval");
+  assert.equal(cancelOnMac().status, 0);
+  assert.equal((await allow()).state, "waiting_for_approval");
+  // It doesn't undo what the user declined.
+  s.answer(s.last().id, cancel(s.last().key));
+  assert.equal(cancelOnMac().status, 1);
+  assert.equal((await allow()).state, "declined");
+});
+
+for (const how of ["cancelled", "replaced by a send"]) {
+  test(`one that was ${how} while it was sent doesn't end a newer one`, async (t) => {
+    const s = setUp(t);
+    const phone = pairedPhone(s.phones);
+    s.fixture.message({ ...s.stranger, text: "hi" });
+    s.fixture.message({ ...s.other, text: "hi" });
+    const slow = Promise.withResolvers<PushResult>();
+    s.results.push(slow.promise);
+    const { allow } = await s.connect({ askMs: 20 });
+    assert.equal((await allow()).approval_push, "pending");
+    if (how === "cancelled") s.outbox.cancelSenders();
+    else s.service.cancel(s.send("1"));
+    assert.equal((await allow(OTHER)).approval_push, "sent");
+    const { id } = s.last();
+    slow.resolve("sent");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(s.answer(id, phone.approve(id)).result, "approved");
+    assert.deepEqual(s.allowed(), [OTHER]);
+  });
+}
+
+test("cancelling lets the next one be sent again too", async (t) => {
+  const s = setUp(t);
+  pairedPhone(s.phones);
+  s.fixture.message({ ...s.stranger, text: "hi" });
+  const { allow } = await s.connect();
+  s.results.push("unconfirmed", "unconfirmed", "unconfirmed");
+  await allow();
+  s.outbox.cancelSenders();
+  for (let i = 0; i < 4; i++) await allow();
+  // One before cancelling. After it, one and its only repeat.
+  assert.equal(s.pushes.length, 3);
 });
 
 test("a remote agent can ask only about someone whose texts it would see", async (t) => {

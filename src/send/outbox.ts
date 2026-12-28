@@ -741,6 +741,7 @@ export class Outbox {
       .prepare(
         `SELECT count(*) AS n FROM asked_sender
          WHERE sender = ? AND phone = ? AND state = 'unconfirmed'
+           AND answer = 'waiting'
            AND expires_at > ?`,
       )
       .get(sender, phone, this.#now());
@@ -844,8 +845,11 @@ export class Outbox {
       if (state === "failed" || state === "gone") return;
       const others = db
         .prepare(
-          `SELECT DISTINCT sender FROM asked_sender WHERE answer = 'waiting'
-           AND sender <> (SELECT sender FROM asked_sender WHERE sealed_id = ?)`,
+          // Unless this one has ended by now. Then another may be newer.
+          `SELECT DISTINCT other.sender FROM asked_sender other
+           JOIN asked_sender own ON own.sealed_id = ?
+           WHERE own.answer = 'waiting' AND other.answer = 'waiting'
+             AND other.sender <> own.sender`,
         )
         .all(sealedId);
       for (const { sender } of others) {
@@ -903,6 +907,21 @@ export class Outbox {
     });
   }
 
+  /**
+   * Ends whatever is waiting about a sender, without an answer, so agents can
+   * ask again. Returns false if nothing was.
+   */
+  cancelSenders(): boolean {
+    return this.#change((db) => {
+      this.#expire(db);
+      const waiting = db
+        .prepare("SELECT 1 FROM asked_sender WHERE answer = 'waiting'")
+        .get();
+      this.#closeSenders(db, "cancelled");
+      return waiting !== undefined;
+    });
+  }
+
   /** The user allowed a sender on the Mac, whatever they said before. */
   settleSender(sender: string): void {
     this.#change((db) => {
@@ -916,7 +935,7 @@ export class Outbox {
   /** Ends what is waiting about one sender, or about any. */
   #closeSenders(
     db: DatabaseSync,
-    answer: "allowed" | "declined" | "replaced",
+    answer: "allowed" | "declined" | "replaced" | "cancelled",
     sender: string | null = null,
   ): void {
     // The rest of the row still counts toward the hourly limit.
