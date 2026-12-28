@@ -35,6 +35,10 @@ export interface Config {
   remoteCallsPerHour: number;
   /** Whether agents can send at all. */
   sendEnabled: boolean;
+  /** Whether the user can allow a group when approving a text on their phone. */
+  allowGroupRecipients: boolean;
+  /** The same for someone who isn't in Contacts. */
+  allowUnknownRecipients: boolean;
   /** Replies need no approval this many days after someone known wrote. */
   sendReplyDays: number;
   /** Shortest and longest wait between texts. */
@@ -138,10 +142,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (unknownSenders !== "withhold" && unknownSenders !== "show") {
     throw new Error("LATA_UNKNOWN_SENDERS must be withhold or show");
   }
-  const send = env.LATA_SEND || "off";
-  if (send !== "on" && send !== "off") {
-    throw new Error("LATA_SEND must be on or off");
-  }
+  const isOn = (name: string) => {
+    const value = env[name] || "off";
+    if (value !== "on" && value !== "off") {
+      throw new Error(`${name} must be on or off`);
+    }
+    return value === "on";
+  };
   const settings = join(library, "Application Support", "lata");
   const ownChatDb = join(library, "Messages", "chat.db");
   const chatDbPath = env.LATA_CHAT_DB || ownChatDb;
@@ -184,7 +191,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     exportRetentionHours: positive(env, "LATA_EXPORT_RETENTION_HOURS", 24),
     remoteHistoryDays: whole(env, "LATA_REMOTE_HISTORY_DAYS", 7, 36_500),
     remoteCallsPerHour: whole(env, "LATA_REMOTE_CALLS_PER_HOUR", 120, 100_000),
-    sendEnabled: send === "on",
+    sendEnabled: isOn("LATA_SEND"),
+    allowGroupRecipients: isOn("LATA_ALLOW_GROUP_RECIPIENTS"),
+    allowUnknownRecipients: isOn("LATA_ALLOW_UNKNOWN_RECIPIENTS"),
     sendReplyDays: whole(env, "LATA_SEND_REPLY_DAYS", 7, 365),
     sendGapSeconds: range(env, "LATA_SEND_GAP_SECONDS", "10-20"),
     sendPerHour: whole(env, "LATA_SEND_PER_HOUR", 10, 1000),

@@ -131,11 +131,11 @@ Agents can send when the user turns it on, separately for each client on the Mac
 A text could try to talk an agent into sending something, so the agent doesn't decide who it can text.
 
 - **Replies** have a tool of their own, `reply`, which never needs approval below the hourly limit. It works only in a chat where a contact or allowed sender wrote in the last 7 days (for a remote agent, never longer ago than it can read), and where neither the user nor an agent has written since. So each text, or run of texts, gets one reply. Otherwise `reply` is refused, and the agent can ask to send with `send_message`. With one tool for both, any recent text would let an agent write about anything, any number of times. The outbox notes which message a reply answers, and refuses another while any text to that chat is on its way, because chat.db doesn't show those yet. One that only waits for approval doesn't count, because refusing would tell a remote agent about it. Reactions don't count, and a stranger's text never does, even with `LATA_UNKNOWN_SENDERS=show`. Nor does one from the user's own number or email, because what lata sends there comes back as received, and an agent could go on answering itself.
-- **Everything else** needs approval, also to someone who wrote recently, unless every person in the conversation is an allowed recipient. Those can get any number of texts, up to the hourly limit. That list is separate from allowed senders, and only the user can change it, on the Mac.
+- **Everything else** needs approval, also to someone who wrote recently, unless every person in the conversation is an allowed recipient. Those can get any number of texts, up to the hourly limit. That list is separate from allowed senders, and only the user can change it, on the Mac or [when approving a text on their phone](#allow-a-recipient-while-approving). It can also have groups.
 - **A batch** goes out without approval only if every recipient is allowed. Otherwise the user approves all of it once.
 - **What a reply says isn't checked.** A text that tricks an agent could get back what the agent read in other chats. One reply per text limits how much, but only limiting what the agent can read prevents it.
 - **An hourly limit** applies to texts sent without approval. Texts that haven't gone out yet count too, however old, so that a backlog can't go out all at once. Extra ones wait for approval instead of being refused. Approving one that waited only for this starts a new count, because asking once per count is enough to notice an agent that was tricked, while asking for every text would stall an ordinary conversation.
-  - The user is told how many more texts that allows, wherever they approve. Approving anything else allows only what the user sees. So does a page too old to say it, such as a self-hosted copy: the app proves with the batch's key that it told the user, and without that proof, lata starts no new count.
+  - The user is told how many more texts that allows, wherever they approve. Approving anything else allows only what the user sees, unless they also allow the recipient. So does a page too old to say it, such as a self-hosted copy: the app proves with the batch's key that it told the user, and without that proof, lata starts no new count.
   - Stopping everything, or cancelling the request that started the count, makes the earlier texts count again. The number the user was told still applies to every client for the rest of that hour, so that an agent can't get a higher limit by cancelling.
   - Every client that shares the outbox shares the count. Each can have its own limit, but for an hour after such an approval, none can send more than the number the user was told.
   - With 5 requests an hour to the phone, approving every one there allows at most about 65 single texts an hour at the default of 10.
@@ -203,6 +203,19 @@ The app can also ask whether to allow a sender. It works like a batch: encrypted
 - **After the user declines on the phone, agents can't ask about that sender for a day.** An agent learns the answer by calling again, and that must not ask again. The user can still allow the sender on the Mac.
 - **A notification that may not have arrived can be sent once more,** when the agent asks again. Until then, it isn't in the way of another sender.
 - A request that nobody answers ends after a day. It stops being in the way sooner if the user adds the sender to Contacts, or allows them on the Mac, or cancels the request there. Cancelling isn't declining: an agent can ask again.
+
+#### Allow a recipient while approving
+
+When the user approves one text to one recipient in the app, a checkbox lets them stop being asked about that recipient. It is off until they tap it, and says that any agent can then text them.
+
+- **Agents can't ask for it,** because it lets every agent text that person about anything, up to the hourly limit. They aren't told that it was offered or chosen.
+- **The signature covers the choice.** With the box checked, the passkey signs a hash made from the batch's ID, instead of the ID. So hilo can't add the choice, or leave it out.
+- **lata signs whether it allowed the recipient,** as part of its proof that the text was approved. The user can change the checkbox and try again if no reply came, and hilo could still deliver the first answer. The app shows what lata signed, not what was tapped last. If it can't know, it says that the recipient may be allowed.
+- **lata adds the recipient that it saved,** never one from the answer, together with the approval. If it can't save it, nothing is approved, and the app suggests approving without the checkbox. It refuses that signature for a text where it didn't offer the choice.
+- **It isn't offered for a text that waits for the hourly limit.** Its recipient is allowed already, or it is a reply, which would wait again anyway. That screen also says how many more texts approving allows, and the two are easy to confuse.
+- **A group is allowed by its chat ID.** Allowing each member instead would let agents text them one by one, which isn't what the user agreed to. The group stays allowed when its members change, and the app says so. A text already waiting when someone joins still isn't sent.
+- **Groups and people who aren't in Contacts need a setting,** because allowing one by mistake is worse: a group can have people the user doesn't know, and a text could have tricked an agent into writing to a stranger.
+- It needs no new format. An older app ignores the offer, and shows no checkbox.
 
 ### Outbox
 

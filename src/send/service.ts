@@ -265,6 +265,7 @@ export class SendService {
         sealed,
         cancelProof: cancelProof(sealed),
         resultKey: resultKey(sealed),
+        offersAllow: content.offers_allow === true,
       };
     });
     if (started === "too_often") return false;
@@ -278,11 +279,28 @@ export class SendService {
 
   #content(id: string) {
     const { texts, also_allows } = this.preview(id);
+    const request = this.#get(id);
     return {
       texts: texts.map(({ to, text }) => ({ to, text })),
       ...(also_allows === null ? {} : { also_allows }),
-      expires_at: new Date(this.#get(id).expiresAt).toISOString(),
+      ...(this.#offersAllow(request) ? { offers_allow: true as const } : {}),
+      expires_at: new Date(request.expiresAt).toISOString(),
     };
+  }
+
+  /**
+   * Only for one text that waits because its recipient isn't allowed. One that
+   * waits for the hourly limit would wait anyway.
+   */
+  #offersAllow({ items, waiting, alsoAllows }: Request): boolean {
+    const [item, ...others] = items;
+    return (
+      item !== undefined &&
+      others.length === 0 &&
+      waiting === "approval" &&
+      alsoAllows === null &&
+      this.#policy.canOfferToAllow(item.target)
+    );
   }
 
   approve(id: string): void {

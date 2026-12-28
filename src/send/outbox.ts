@@ -39,9 +39,10 @@ const PUSHES_PER_HOUR = 5;
 // that a request answers, and the time since when nobody else may have answered.
 // `sender` is the process that sends, for all that share the outbox.
 // `cancelled` lists requests that must not send anything more, even a text that
-// comes back. `asked_sender` lists the senders that the user's phone was asked to
-// allow, with the notification for each. An older outbox can also have `approval` and `replacement`, which
-// nothing uses any more.
+// comes back. `offer` lists requests where the user can allow the recipient from
+// now on, on their phone. `asked_sender` lists the senders that the user's phone
+// was asked to allow, with the notification for each. An older outbox can also
+// have `approval` and `replacement`, which nothing uses any more.
 const SCHEMA = `
   PRAGMA secure_delete = ON;
   PRAGMA foreign_keys = ON;
@@ -70,6 +71,9 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS allowance (
     request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE,
     texts INTEGER NOT NULL, approved_at INTEGER) STRICT;
+  CREATE TABLE IF NOT EXISTS offer (
+    request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS uncounted (
     request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE
   ) STRICT;
@@ -186,15 +190,17 @@ export interface Request {
 
 type Row = Record<string, SQLInputValue>;
 
+function toTarget({ kind, target }: Row): Target {
+  return kind === "group"
+    ? { kind: "group", guid: target as string }
+    : { kind: "person", handle: target as string };
+}
+
 function toItem(row: Row): Item {
-  const target = row.target as string;
   return {
     id: Number(row.id),
     requestId: row.request_id as string,
-    target:
-      row.kind === "group"
-        ? { kind: "group", guid: target }
-        : { kind: "person", handle: target },
+    target: toTarget(row),
     members: row.members ? JSON.parse(row.members as string) : null,
     unansweredSince: row.since
       ? {
@@ -634,7 +640,7 @@ export class Outbox {
   startPush(
     id: string,
     phone: string,
-    write: () => Written,
+    write: () => Written & { offersAllow: boolean },
   ): { sealed: Sealed; at: number } | "too_often" | null {
     return this.#change((db) => {
       this.#expire(db);
@@ -647,7 +653,9 @@ export class Outbox {
         if (state !== "failed" && state !== "gone") return null;
       }
       if (this.#recentlyAsked(db) >= PUSHES_PER_HOUR) return "too_often";
-      const { sealed, cancelProof, resultKey } = write();
+      const { sealed, cancelProof, resultKey, offersAllow } = write();
+      db.prepare("DELETE FROM offer WHERE request_id = ?").run(id);
+      if (offersAllow) db.prepare("INSERT INTO offer VALUES (?)").run(id);
       const at = this.#nextStamp(db);
       db.prepare(
         `INSERT OR REPLACE INTO push
@@ -953,12 +961,16 @@ export class Outbox {
     phone: string;
     /** How many more texts approving it allows. Null if only its own. */
     alsoAllows: number | null;
+    /** Whether the user could choose to allow the recipient from now on. */
+    offersAllow: boolean;
   } | null {
     const row = this.#open()
       .prepare(
-        `SELECT cancel_proof, result_key, phone, a.texts FROM push
+        `SELECT cancel_proof, result_key, phone, a.texts,
+           o.request_id AS offer FROM push
          JOIN request r ON r.id = push.request_id
          LEFT JOIN allowance a ON a.request_id = r.id
+         LEFT JOIN offer o ON o.request_id = r.id
          WHERE sealed_id = ? AND sealed IS NOT NULL AND r.expires_at > ?`,
       )
       .get(sealedId, this.#now());
@@ -968,6 +980,7 @@ export class Outbox {
       resultKey: row.result_key as string,
       phone: row.phone as string,
       alsoAllows: row.texts === null ? null : Number(row.texts),
+      offersAllow: row.offer !== null,
     };
   }
 
@@ -1031,12 +1044,15 @@ export class Outbox {
   /**
    * Does what the user chose in the app. The caller must have checked that it
    * was the user, and whether the app told them what else approving allows.
+   * `allow` is set if they also allowed the recipient. It gets the saved one, and
+   * if it fails, nothing is approved.
    * Returns how many texts, or null if it isn't waiting any more.
    */
   answerPush(
     sealedId: string,
     action: "approve" | "cancel",
     isTold = false,
+    allow: ((target: Target) => void) | null = null,
   ): number | null {
     return this.#change((db) => {
       this.#expire(db);
@@ -1047,10 +1063,19 @@ export class Outbox {
         .get(sealedId);
       if (!row) return null;
       const id = row.request_id as string;
-      return action === "approve"
-        ? this.#approve(db, id, isTold)
-        : this.#cancel(db, id);
+      if (action === "cancel") return this.#cancel(db, id);
+      const count = this.#approve(db, id, isTold);
+      if (count !== null && allow) allow(this.#onlyTarget(db, id));
+      return count;
     });
+  }
+
+  #onlyTarget(db: DatabaseSync, id: string): Target {
+    const [row, ...others] = db
+      .prepare("SELECT kind, target FROM item WHERE request_id = ?")
+      .all(id) as Row[];
+    if (!row || others.length > 0) throw new Error("Not for one recipient");
+    return toTarget(row);
   }
 
   /**

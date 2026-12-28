@@ -107,7 +107,16 @@ function setUp(t: TestContext, env: Record<string, string> = {}) {
     results,
     ask,
     answer: (id: string, text: string) =>
-      takeAnswer({ outbox, phones, senders: context.senders }, id, text),
+      takeAnswer(
+        {
+          outbox,
+          phones,
+          senders: context.senders,
+          recipients: new Recipients(config),
+        },
+        id,
+        text,
+      ),
     tell: (id: string, text: string) =>
       tellProgress(
         { outbox, phones, chatDb: context.chatDb, stopped },
@@ -432,6 +441,7 @@ test("a process that stopped while notifying doesn't block the next", async (t) 
     sealed: { id: "B".repeat(43), sealed: new Uint8Array(1), key: "" },
     cancelProof: "",
     resultKey: "",
+    offersAllow: false,
   });
   assert.ok(outbox.startPush(id, phone.credential, write));
   await service.askOnPhone(id);

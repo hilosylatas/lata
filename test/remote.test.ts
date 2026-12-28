@@ -347,6 +347,7 @@ test("hands out only encrypted approvals, by exact id, and never as a tool", asy
       sealed,
       cancelProof: "",
       resultKey: "",
+      offersAllow: false,
     })),
   );
 

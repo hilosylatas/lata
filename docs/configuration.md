@@ -24,7 +24,9 @@ These control [sending](#send-texts):
 | `LATA_SEND_GAP_SECONDS` | Wait between texts, such as `15` or `10-20`. Default `10-20`. |
 | `LATA_SEND_BATCH_SIZE` | Most texts in one batch. Default `100`. |
 | `LATA_SEND_PAUSE_AFTER` | Pause a batch after this many texts in a row don't go through. Default `3`. |
-| `LATA_ALLOWED_RECIPIENTS_FILE` | Where allowed recipients are kept. Default `~/Library/Application Support/lata/allowed-recipients.json`. |
+| `LATA_ALLOWED_RECIPIENTS_FILE` | Where allowed recipients are kept. Default `~/Library/Application Support/lata/allowed-recipients.json`. If you change it, do so for every client that launches `lata`, for `hilo`, and for the `recipients` command. Whom you allow on your phone is saved in `hilo`'s. |
+| `LATA_ALLOW_GROUP_RECIPIENTS` | `on` lets you [allow a group](#allow-a-recipient) when you approve a text on your phone. Default `off`. |
+| `LATA_ALLOW_UNKNOWN_RECIPIENTS` | The same for someone who isn't in Contacts. Default `off`. |
 | `LATA_APPROVAL_PAGE` | The page that shows what is waiting. Default `https://e.hilosylatas.dev/`. To pair a phone with another one, set it for that command. |
 | `LATA_PHONE_FILE` | Where the paired phone is kept. Default `~/Library/Application Support/lata/phone.json`. If you change it, do so for every client that launches `lata`, for `hilo`, and for the `phone` command. |
 | `LATA_OUTBOX_FILE` | Where texts wait to be sent. Default `~/Library/Application Support/lata/outbox.db`. |
@@ -86,7 +88,7 @@ npm run outbox -- approve SEND_ID   # shows every recipient and text first
 npm run outbox -- stop              # cancels everything not sent yet, in every batch
 ```
 
-Texts that need no approval are limited to `LATA_SEND_PER_HOUR`. After that, the next one waits for your approval, and approving it lets agents send that many more without asking. You are told so before you approve. Approving anything else allows only what you see, and so does an approval page too old to tell you. To take it back, run `stop`, or `cancel` with that `SEND_ID`.
+Texts that need no approval are limited to `LATA_SEND_PER_HOUR`. After that, the next one waits for your approval, and approving it lets agents send that many more without asking. You are told so before you approve. Approving anything else allows only what you see, unless you also [allow the recipient](#allow-a-recipient), and so does an approval page too old to tell you. To take it back, run `stop`, or `cancel` with that `SEND_ID`.
 
 `show`, `cancel`, `pause` and `resume` also take a `SEND_ID`. Texts go out only while a `lata` with sending on is running, and only one sends at a time. If you let cloud agents send, that is `hilo`'s, also for agents on the Mac. Otherwise it is an MCP client's: when you close it, a batch stops after the text being sent, and continues once another client runs `lata`.
 
@@ -135,3 +137,14 @@ To let agents text someone without asking you:
 ```sh
 npm run recipients -- allow "+1 555 010 0001"   # also: list, remove
 ```
+
+You can also do this on your phone, when you approve a text to one person: check **Don't ask me again when sending messages to** them. It isn't there for a batch, or for a text that waits only because of the hourly limit.
+
+It covers only the number or email that the text is for. Every agent can then text it, including those that connect through `hilo`, up to the hourly limit.
+
+Two settings add that checkbox for more recipients. Set them for each client that launches `lata`, and in `hilo`'s LaunchAgent for cloud agents:
+
+- `LATA_ALLOW_GROUP_RECIPIENTS=on` for groups. Agents can then text the group, even if someone new joins, but not its members one by one.
+- `LATA_ALLOW_UNKNOWN_RECIPIENTS=on` for people who aren't in Contacts.
+
+Turning one off doesn't remove anyone you allowed. To do that, run `npm run recipients -- remove` with the number, email or, for a group, the ID that `list` shows.

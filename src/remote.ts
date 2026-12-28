@@ -198,7 +198,7 @@ registerReadTools(server, context, {
   },
 });
 
-const { outbox, phones, service, senderRequests } = createSends(
+const { outbox, phones, recipients, service, senderRequests } = createSends(
   config,
   context,
   { isRemote: true },
@@ -313,7 +313,8 @@ server.server.setRequestHandler(
 );
 
 // What the user chose in the app on their phone. This process can approve a
-// send or allow a sender, but only with the signature of the user's passkey.
+// send, or allow a sender or recipient, but only with the signature of the user's
+// passkey.
 server.server.setRequestHandler(
   z.object({
     method: z.literal("approval/answer"),
@@ -325,7 +326,7 @@ server.server.setRequestHandler(
   ({ params }) => {
     try {
       const { senders } = context;
-      const sources = { outbox, phones, senders };
+      const sources = { outbox, phones, senders, recipients };
       const answer = takeAnswer(sources, params.id, params.answer);
       answers.log(answer.result);
       return { ...answer };

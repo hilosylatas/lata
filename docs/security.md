@@ -22,11 +22,11 @@ Sending is off by default. When it's on:
 - **Agents can reply without asking you,** once after a contact or allowed sender has written. In a group, everyone gets the reply, also people you don't know.
 - **A reply can leak other chats.** Someone you know, or someone using their phone, could write a text that tricks your agent into answering with what it read elsewhere. lata checks who gets a reply, not what it says. [Limit what agents can read](configuration.md#choose-chats) to what you could stand to see leaked.
 - **An hourly limit** applies to texts sent without asking you, 10 by default. When it is reached, lata asks you, and approving also allows that many again. lata says so where you approve, so if you didn't expect so many texts, cancel instead.
-- Everything else needs [your approval](configuration.md#send-texts), unless you allowed the recipient. An agent that can run commands on your Mac could approve its own texts, so don't give one that access.
+- Everything else needs [your approval](configuration.md#send-texts), unless you [allowed the recipient](configuration.md#allow-a-recipient). That lets every agent text them about anything, up to the hourly limit, so allow only people and groups where you could live with that. In a group, that includes whoever joins later. An agent that can run commands on your Mac could approve its own texts, so don't give one that access.
 - If you [approve from your phone](configuration.md#approve-from-your-phone), hilo can't read what is waiting, change it or approve it. The page that shows it could mislead you about what you approve, if someone took it over, so approve only what you expect, or host your own copy. Your passkey syncs to your other devices, and approves from those too.
 - lata sends notifications to a paired phone through Apple. They are encrypted, so Apple sees when you get one, but not what it says. lata makes no other connections.
 - The keys for a paired phone are in a file that only your account can read. Other programs you run could read or replace it.
-- Whoever uses the QR code for pairing first can approve sends and allow senders, so don't share it. Agents don't see it if you text yourself the link.
+- Whoever uses the QR code for pairing first can approve sends, and allow senders and recipients, so don't share it. Agents don't see it if you text yourself the link.
 - If someone joins a group after you were shown its members, lata doesn't send that text. It can miss someone who joined moments before, or whom Messages on the Mac doesn't know about yet.
 - lata checks the Messages database after each send, but a landline or invalid number can still look sent.
 - SMS and RCS texts may not be encrypted.
@@ -45,7 +45,7 @@ If you allow or save the sender, their codes reach the agent: a saved filter hid
 
 lata enforces these limits itself, so breaking into hilo's front end doesn't lift them. Remote agents get less than local ones:
 
-- Only `list_messages_since`, `get_conversation` and `allow_sender`, unless you also [let them send](configuration.md#let-cloud-agents-send). Filters and allowed recipients can be changed only on the Mac.
+- Only `list_messages_since`, `get_conversation` and `allow_sender`, unless you also [let them send](configuration.md#let-cloud-agents-send). Agents can't change filters or allowed recipients. You can [allow a recipient](configuration.md#allow-a-recipient) on your phone, with your passkey.
 - They can ask you to [allow a sender](configuration.md#allow-a-sender), but only someone who wrote recently in a chat that they can read. Only your phone can answer, with your passkey. The list is shared, so agents on the Mac can then read that sender too.
 - Only the chats in `LATA_ALLOW_CHATS`, which must be set.
 - Unknown senders are withheld even with `LATA_UNKNOWN_SENDERS=show`.
@@ -63,7 +63,7 @@ If you let them send:
 
 Each call is logged with its time, tool and message counts, without content, names or numbers. So is what became of each text that hilo's lata sends. Invalid calls are logged too, and count toward the limit. Once the limit is reached, only the first refusal is logged.
 
-If you [approve from your phone](configuration.md#approve-from-your-phone), the page can fetch what is waiting, encrypted. A paired phone also sends your answers this way. lata approves a text or allows a sender only with your passkey's signature, and cancels only with a proof that hilo can't make. Neither counts as a call. While your approved texts go out, the app also asks how many were sent. lata allows 20 lookups, 10 answers and 30 of those questions a minute, and logs at most one line a minute about each.
+If you [approve from your phone](configuration.md#approve-from-your-phone), the page can fetch what is waiting, encrypted. A paired phone also sends your answers this way. lata approves a text, or allows a sender or recipient, only with your passkey's signature, and cancels only with a proof that hilo can't make. Neither counts as a call. While your approved texts go out, the app also asks how many were sent. lata allows 20 lookups, 10 answers and 30 of those questions a minute, and logs at most one line a minute about each.
 
 ## Other programs on your Mac
 
