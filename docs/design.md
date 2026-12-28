@@ -202,7 +202,7 @@ The app can also ask whether to allow a sender. It works like a batch: encrypted
 - **A send that needs approval takes its place.** Otherwise a request that the user ignores could hold up their texts for a day. Nothing is lost, because the agent can ask again. A sender never takes the place of a send, or of another sender.
 - **After the user declines on the phone, agents can't ask about that sender for a day.** An agent learns the answer by calling again, and that must not ask again. The user can still allow the sender on the Mac.
 - **A notification that may not have arrived can be sent once more,** when the agent asks again. Until then, it isn't in the way of another sender.
-- A request that nobody answers ends after a day. It stops being in the way sooner if the user adds the sender to Contacts, or allows them on the Mac.
+- A request that nobody answers ends after a day. It stops being in the way sooner if the user adds the sender to Contacts, or allows them on the Mac, or cancels the request there. Cancelling isn't declining: an agent can ask again.
 
 ### Outbox
 
