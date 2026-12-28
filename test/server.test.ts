@@ -504,7 +504,10 @@ test("allowing a sender needs the user's confirmation", async (t) => {
   await call("allow_sender", { sender: "(555) 010-0002" });
   await call("allow_sender", { sender: withheld.handle });
   assert.equal(questions.length, 2, "an allowed sender is not asked about");
-  assert.match(questions[1] ?? "", /\+15550100002/);
+  assert.match(
+    questions[1] ?? "",
+    /^Allow \+15550100002, who is not in your contacts\? .*including those already received, and reply to a message from them without asking you\.$/,
+  );
   assert.deepEqual(texts(await history({ chat: withheld.chat_id })), ["hello"]);
   fixture.message({ sender: people.ben, chat: chats.group, text: "again" });
   const second = await list({ cursor });

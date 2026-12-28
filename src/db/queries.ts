@@ -297,6 +297,54 @@ export function chatParticipants(db: DatabaseSync, rowId: number): string[] {
     .map((row) => row.id as string);
 }
 
+/** How often someone wrote and when, without what they wrote. */
+export interface SenderHistory {
+  direct: number;
+  groups: number;
+  /** Nanoseconds since 2001-01-01 UTC. Null if they never wrote. */
+  last: bigint | null;
+}
+
+/**
+ * Looks someone up by any handle that `isSender` accepts, because Messages can
+ * have several for the same number. It never reads what a message says.
+ */
+export function senderHistory(
+  db: DatabaseSync,
+  isSender: (handle: string) => boolean,
+  {
+    oldest = 0n,
+    isIncluded = () => true,
+  }: { oldest?: bigint; isIncluded?: (chat: Chat) => boolean } = {},
+): SenderHistory {
+  const handles = db
+    .prepare("SELECT ROWID AS rowId, id FROM handle WHERE id IS NOT NULL")
+    .all()
+    .filter(({ id }) => isSender(id as string))
+    .map(({ rowId }) => Number(rowId));
+  // Without reactions and group events, like isNoise.
+  const statement = db.prepare(
+    `SELECT chatRowId, count(*) AS count, max(date) AS last FROM (
+       SELECT m.date, (SELECT min(j.chat_id) FROM chat_message_join j
+                       WHERE j.message_id = m.ROWID) AS chatRowId
+       FROM message m
+       WHERE m.handle_id IN (SELECT value FROM json_each(?))
+         AND m.is_from_me = 0 AND coalesce(m.item_type, 0) = 0
+         AND coalesce(m.associated_message_type, 0) < 1000 AND m.date >= ?)
+     WHERE chatRowId IS NOT NULL GROUP BY chatRowId`,
+  );
+  statement.setReadBigInts(true);
+  const history: SenderHistory = { direct: 0, groups: 0, last: null };
+  for (const row of statement.all(JSON.stringify(handles), oldest)) {
+    const chat = chatByRowId(db, Number(row.chatRowId));
+    if (!chat || !isIncluded(chat)) continue;
+    history[chat.isGroup ? "groups" : "direct"] += Number(row.count);
+    const last = row.last as bigint;
+    if (history.last === null || last > history.last) history.last = last;
+  }
+  return history;
+}
+
 /** MIME types of visible attachments. Link-preview payloads are hidden. */
 export function attachmentTypes(db: DatabaseSync, rowId: number): string[] {
   return db

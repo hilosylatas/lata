@@ -51,7 +51,7 @@ async function pair(host: string): Promise<void> {
     const isPaired = phones.paired()?.id === pending.id;
     console.log(
       isPaired
-        ? "\nStopped, but a phone was already paired, and can approve sends. If it isn't yours, run this now: npm run phone -- remove"
+        ? "\nStopped, but a phone was already paired, and can approve sends and allow senders. If it isn't yours, run this now: npm run phone -- remove"
         : "\nStopped. Nothing changed.",
     );
     process.exit(1);
@@ -62,7 +62,7 @@ async function pair(host: string): Promise<void> {
       : `Open this on your iPhone, and follow the steps there:\n\n${link}`,
   );
   console.log(
-    "Don't share it: whoever uses it first can approve sends. It works once, for 15 minutes. hilo must be running.\n\nWaiting for the phone. Press Ctrl-C to stop.",
+    "Don't share it: whoever uses it first can approve sends and allow senders. It works once, for 15 minutes. hilo must be running.\n\nWaiting for the phone. Press Ctrl-C to stop.",
   );
   while (phones.pending()?.id === pending.id) {
     await new Promise((resolve) => setTimeout(resolve, CHECK_MS));
@@ -72,7 +72,7 @@ async function pair(host: string): Promise<void> {
     phones.giveUp(pending.id);
     throw new LataError("No phone was paired in time. Nothing changed.");
   }
-  console.log("Paired. lata now asks this phone, instead of texting you.");
+  console.log("Paired. lata now asks you on this phone.");
   await sendTest(phone);
 }
 

@@ -30,6 +30,13 @@ test("applies allow and deny lists to chats, with deny winning", () => {
   assert.ok(!filter(["555-010-0001"], []).allows(ben));
   assert.ok(!filter([], [encodeChatId(group.guid)]).allows(group));
   assert.ok(!filter(["555-010-0001"], ["+15550100001"]).allows(ana));
+  for (const label of ["mobile", "моб", "（自宅）"]) {
+    assert.ok(!filter([], [`+1 555 010 0001 ${label}`]).allows(ana), label);
+    assert.ok(filter([], [`+1 555 010 0001 ${label}`]).allows(ben), label);
+  }
+  const bank = chat("Банк 900");
+  assert.ok(!filter([], ["банк 900"]).allows(bank));
+  assert.ok(filter([], ["900"]).allows(bank));
 });
 
 test("saved filters match only when every condition is met", () => {

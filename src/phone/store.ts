@@ -48,7 +48,7 @@ export type PendingPhone = z.infer<typeof pending>;
 export type Phone = z.infer<typeof paired>;
 type PhoneFile = z.infer<typeof schema>;
 
-/** The phone that can approve sends. There is at most one. */
+/** The phone that can approve sends and allow senders. There is at most one. */
 export class PhoneStore {
   readonly #file: JsonFile<PhoneFile>;
 

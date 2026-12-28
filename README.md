@@ -26,7 +26,7 @@ flowchart LR
 
 - **lata** (the can) runs on your Mac next to Messages.
 - **hilo** (the string) is a separate repo that makes lata reachable from the cloud, with authentication.
-- **[etiqueta](https://github.com/hilosylatas/etiqueta)** (the label) is the page where you check what an agent wants to send, and approve it from your phone.
+- **[etiqueta](https://github.com/hilosylatas/etiqueta)** (the label) is the page where you check what an agent wants to send, or whose texts it wants to read, and approve it from your phone.
 
 All three are open source, and you can self-host the whole stack. Details are in [docs/design.md](docs/design.md).
 
@@ -36,7 +36,7 @@ All three are open source, and you can self-host the whole stack. Details are in
 - `get_conversation(chat)`: recent history for one conversation, for context
 - Includes reactions by you or to your messages, since a thumbs up can be an answer. Filters out other people's reactions to each other, and group events, before anything reaches the agent
 - `add_filter`, `list_filters`, `remove_filter`: saved rules an agent can create to hide other noise, such as sign-in codes, from `list_messages_since`
-- Withholds messages from people who aren't in your contacts, reporting only that they wrote. `allow_sender`, `list_allowed_senders` and `remove_allowed_sender` manage exceptions, and you confirm each new one
+- Withholds messages from people who aren't in your contacts, reporting only that they wrote. `allow_sender`, `list_allowed_senders` and `remove_allowed_sender` manage exceptions, and you confirm each new one, on the Mac or [from your phone](docs/configuration.md#approve-from-your-phone)
 - `reply`, `send_message`, `send_batch`, `get_send_status`, `cancel_send`: send texts, if you [turn it on](docs/configuration.md#send-texts). Agents can reply once when someone you know writes, and need your approval for anything else unless you allowed the recipient, on the Mac or [from your phone](docs/configuration.md#approve-from-your-phone). Messages' scripting interface reports success whether or not a message was delivered, so lata checks the Messages database before it reports a text as sent
 
 ## Get started

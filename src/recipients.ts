@@ -1,22 +1,15 @@
 import { z } from "zod";
 import type { Config } from "./config.ts";
-import { normalizeHandle } from "./contacts/normalize.ts";
+import { isPhoneOrEmail, normalizeHandle } from "./contacts/normalize.ts";
 import { LataError } from "./errors.ts";
 import { JsonFile } from "./json-file.ts";
 
 const MAX_RECIPIENTS = 1000;
-/** Numbers with country code 1 always have 10 more digits. */
-const PHONE = /^\+(?:1\d{10}|[2-9]\d{6,14})$/;
-/**
- * Only what ordinary addresses use, so that one can't have hidden or lookalike
- * characters, or brackets that pass for a note from lata.
- */
-const EMAIL = /^[a-z0-9._%+'-]{1,64}@[a-z0-9.-]{1,190}$/;
 
 /** Returns a phone number or email in the form used to compare and send. */
 export function parseRecipient(raw: string, countryCode: string): string {
   const handle = normalizeHandle(raw, countryCode);
-  if (!PHONE.test(handle) && !EMAIL.test(handle)) {
+  if (!isPhoneOrEmail(handle)) {
     throw new LataError(
       "Not a valid recipient. Use a phone number with its area code, an email, or a chat_id.",
     );

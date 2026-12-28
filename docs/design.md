@@ -82,7 +82,11 @@ Saved filters reduce noise; they are not a security boundary. An agent can chang
 
 Anyone can text this Mac, so by default agents see only messages from people in Contacts and senders the user has allowed. For everyone else, both tools report the handle, chat, count and time in `withheld`, but never the text. This applies to each sender, so a stranger in a group is withheld while contacts in it are not. Any member can rename a group, even one who then leaves, so a group's custom name is shown only if its latest rename is on record from a known sender; otherwise lata lists the participants. Messages records the user's own renames with no sender (and without `is_from_me`), so those are trusted too.
 
-`allow_sender` asks the user to confirm through the MCP client (elicitation), so the model can't approve it. A client that can't ask gets a refusal and a command for the user to run on the Mac. An agent that can run commands on the Mac could bypass this, so don't give one that access. If any Contacts account hasn't been read since lata started, the tools fail rather than treat everyone as unknown and move the cursor past them.
+`allow_sender` asks the user to confirm through the MCP client (elicitation), so the model can't approve it. If the client can't ask, or nobody answers within a minute, lata asks [on the paired phone](#allow-a-sender-from-a-phone). Without a phone, the agent gets a refusal and a command for the user to run on the Mac. An agent that can run commands on the Mac could bypass this, so don't give one that access.
+
+Only a whole phone number, a plain email or a short code can be allowed. Hidden or lookalike characters could pass one address off as another. Some businesses text under a name instead of a number, but in many countries anyone can use any name. To read those, the user can add the name to a contact as its phone number.
+
+An allowed sender also counts as someone the user knows for [replies](#approval), and the user is told so before they allow one, even if sending is off, because it can be turned on later. If any Contacts account hasn't been read since lata started, the tools fail rather than treat everyone as unknown and move the cursor past them.
 
 This narrows who can attempt prompt injection; it doesn't prevent it. Numbers can be spoofed, contacts' phones can be compromised, and people forward things. The agent's own permissions are the main defense.
 
@@ -157,7 +161,7 @@ The user can also approve on a phone, in an app that they pair with lata. hilo c
 - **A batch's ID is the hash of the encrypted batch,** so the front end can't swap it, even if it learns the key. The key keeps the front end from reading what is waiting.
 - **Recipients are sent in parts,** so that the page can show each name and number apart. In one line, names in Hebrew or Arabic can put a number next to the wrong person.
 - **A batch that doesn't fit on the screen can't be approved there,** also if it stops fitting while the user is asked for their passkey.
-- At most 5 requests an hour reach the phone, so that an agent can't flood the user. The rest can be approved on the Mac.
+- At most 5 requests an hour reach the phone, so that an agent can't flood the user. That includes [senders to allow](#allow-a-sender-from-a-phone). The rest can be approved on the Mac.
 
 #### In the app
 
@@ -186,6 +190,20 @@ The app is the approval page ([etiqueta](https://github.com/hilosylatas/etiqueta
 
 Test on an iPhone: notifications arrived within half a second, and a Home Screen app could create and use a passkey, and paste what was copied in Safari.
 
+#### Allow a sender from a phone
+
+The app can also ask whether to allow a sender. It works like a batch: encrypted content with its own key and ID, a notification, and the same proofs and passkey. It has its own format, so an app that is too old says that it can't open it.
+
+- **lata writes everything on the screen:** the number, email or short code, how many texts they sent, and when the last one was. An agent only picks the sender, so it can't add wording of its own.
+- **No text is shown, or read for this.** lata counts messages without loading what they say. If the user wants to see a text first, it is in Messages.
+- **A remote agent can ask only about someone whose texts it would see,** if they were allowed: in a chat that is shared, and recent enough. Everyone else gets the same refusal, so an agent can't find out who is in Contacts. It can ask even if sending is off.
+- **A remote agent doesn't learn what the Mac asked.** If a request from the Mac is in the way, or the user declined one about the same sender, it gets one neutral refusal that doesn't say which.
+- **lata adds the sender that it saved,** never one from the answer.
+- **A send that needs approval takes its place.** Otherwise a request that the user ignores could hold up their texts for a day. Nothing is lost, because the agent can ask again. A sender never takes the place of a send, or of another sender.
+- **After the user declines on the phone, agents can't ask about that sender for a day.** An agent learns the answer by calling again, and that must not ask again. The user can still allow the sender on the Mac.
+- **A notification that may not have arrived can be sent once more,** when the agent asks again. Until then, it isn't in the way of another sender.
+- A request that nobody answers ends after a day. It stops being in the way sooner if the user adds the sender to Contacts, or allows them on the Mac.
+
 ### Outbox
 
 Texts wait in a small SQLite file that only the user can read, because several lata processes can run at once. Each text is deleted once it has a result.
@@ -212,7 +230,7 @@ Texts wait in a small SQLite file that only the user can read, because several l
 - **lata has no socket.** Any program running as the same user could connect to one and borrow lata's folder access, and file permissions wouldn't help. The pipe between lata and the front end has no name or address that another program could open. Such a program could also open a debugger in lata by sending it a signal, unless Node runs with `--disable-sigusr1`. hilo's launcher sets that, and so do the commands in lata's docs. lata can't enforce it when something else starts it.
 - **Other programs on the Mac are still a risk.** Folder access is granted to Node, so a program running as the user can have launchd run its own script with that Node. It could also change lata's code or Homebrew's files. Only a signed app that contains lata would fix this ([hilo #14](https://github.com/hilosylatas/hilo/issues/14)).
 - The front end shares the launcher's Node, so its sandbox is what keeps it away from Messages. A second copy of Node wouldn't add much, because we expect macOS to apply the launching job's access to the programs it starts.
-- lata doesn't fully trust the front end, because someone who breaks into it could make calls that look authorized. For remote requests, lata itself must enforce: only the read tools and, if the user turned it on, [sending](#remote-agents) with its approval rules; chat lists, unknown senders withheld, a limit on how far back they can read, a rate limit, and an access log without message content. `src/remote.ts` does this. The front end can also ask for an encrypted batch by its ID, for [approval from a phone](#approval-from-a-phone), which it can't read or change. Those lookups only read the outbox. It can also pass on the user's answer from a paired phone, which lata acts on only with the passkey's signature or, to cancel, a proof made with the batch's key. Lookups and answers each have their own limit, and add at most one line a minute to the log. A flood of them could stop the page from working for a while, but not reveal or approve anything. Cursors and chat IDs can be forged, so the history limit goes by each message's date, and a chat with nothing recent looks the same as one that doesn't exist.
+- lata doesn't fully trust the front end, because someone who breaks into it could make calls that look authorized. For remote requests, lata itself must enforce: only the read tools, `allow_sender`, which the user has to confirm on their phone, and, if they turned it on, [sending](#remote-agents) with its approval rules; chat lists, unknown senders withheld, a limit on how far back they can read, a rate limit, and an access log without message content. `src/remote.ts` does this. The front end can also ask for an encrypted batch or sender by its ID, for [approval from a phone](#approval-from-a-phone), which it can't read or change. Those lookups only read the outbox. It can also pass on the user's answer from a paired phone, which lata acts on only with the passkey's signature or, to cancel, a proof made with the batch's key. Lookups and answers each have their own limit, and add at most one line a minute to the log. A flood of them could stop the page from working for a while, but not reveal or approve anything. Cursors and chat IDs can be forged, so the history limit goes by each message's date, and a chat with nothing recent looks the same as one that doesn't exist.
 - No message content in logs by default.
 
 ## Prior art
