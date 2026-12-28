@@ -3,6 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Preview, SendService, SendStatus } from "../send/service.ts";
 import { READ_ONLY } from "./read-tools.ts";
+import { within } from "./within.ts";
 
 /** Long enough for most texts to get a result. */
 const WAIT_MS = 15_000;
@@ -90,19 +91,6 @@ export interface SendToolOptions {
   isRemote?: boolean;
   /** For tests. */
   timing?: { askMs: number; waitMs: number };
-}
-
-/** Returns null if it takes too long. It goes on in the background. */
-async function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), ms);
-  });
-  try {
-    return await Promise.race([work, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 const PUSHED = {

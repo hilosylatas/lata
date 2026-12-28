@@ -6,8 +6,8 @@ import {
 } from "node:crypto";
 import type { Recipient } from "./recipient.ts";
 
-// Lets the user check a send from a phone, without trusting whatever carries
-// it there. The page that shows it is served from somewhere else, and gets the
+// Lets the user check a send, or a sender to allow, from a phone, without
+// trusting whatever carries it there. The page that shows it is served from somewhere else, and gets the
 // key only through the notification that lata sends to the user's phone.
 
 /**
@@ -31,6 +31,20 @@ export interface ApprovalContent {
   credential: string;
 }
 
+/**
+ * What the page shows when an agent asks to allow a sender. This is format 3.
+ * It has nothing that an agent or the sender wrote.
+ */
+export interface SenderContent {
+  kind: "sender";
+  expires_at: string;
+  /** A phone number, plain email or short code. */
+  sender: string;
+  /** How many texts they sent the user, and to groups that the user is in. */
+  texts: { direct: number; groups: number; last_at: string | null };
+  credential: string;
+}
+
 export interface Sealed {
   /** The hash of `sealed`, so that nothing else can take its place. */
   id: string;
@@ -40,7 +54,7 @@ export interface Sealed {
   key: string;
 }
 
-export function seal(content: ApprovalContent): Sealed {
+export function seal(content: ApprovalContent | SenderContent): Sealed {
   const key = randomBytes(32);
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
@@ -92,6 +106,15 @@ export const approvalPush = (
   id: sealed.id,
   key: sealed.key,
   count,
+});
+
+/** The same for a sender. It doesn't say who, in case others see the screen. */
+export const senderPush = (host: string, sealed: Sealed, at: number) => ({
+  v: 3,
+  at,
+  host,
+  id: sealed.id,
+  key: sealed.key,
 });
 
 /** Tells the user, before they approve, that it allows more than what they see. */

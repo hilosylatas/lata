@@ -39,7 +39,8 @@ const PUSHES_PER_HOUR = 5;
 // that a request answers, and the time since when nobody else may have answered.
 // `sender` is the process that sends, for all that share the outbox.
 // `cancelled` lists requests that must not send anything more, even a text that
-// comes back. An older outbox can also have `approval` and `replacement`, which
+// comes back. `asked_sender` lists the senders that the user's phone was asked to
+// allow, with the notification for each. An older outbox can also have `approval` and `replacement`, which
 // nothing uses any more.
 const SCHEMA = `
   PRAGMA secure_delete = ON;
@@ -82,6 +83,12 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS cancelled (
     request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS asked_sender (
+    sealed_id TEXT PRIMARY KEY, sender TEXT NOT NULL, answer TEXT NOT NULL,
+    sealed BLOB, cancel_proof TEXT, result_key TEXT, phone TEXT NOT NULL,
+    state TEXT NOT NULL, asked_at INTEGER NOT NULL, stamp INTEGER NOT NULL,
+    is_remote INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+    answered_at INTEGER) STRICT;
   CREATE TABLE IF NOT EXISTS sender (
     id INTEGER PRIMARY KEY CHECK (id = 1), owner TEXT NOT NULL,
     is_main INTEGER NOT NULL, touched_at INTEGER NOT NULL) STRICT;
@@ -93,6 +100,13 @@ const SCHEMA = `
 export const NO_SUCH_SEND = "No send has that send_id.";
 export const CANNOT_REPLY =
   "Not sent. A reply is only for a chat where someone the user knows wrote recently and nobody has answered since. If the user wants this sent anyway, use send_message, which asks them first.";
+
+/**
+ * For a remote agent, when something from the Mac is in the way. The same for
+ * all of it, so that it doesn't tell what that is.
+ */
+const CANNOT_ASK =
+  "The user was not asked, because lata can't ask them about this now. Try again later.";
 
 /** Why a request needs the user's approval. */
 export type Waiting = "approval" | "hourly_limit";
@@ -112,6 +126,19 @@ export type ItemState =
 
 /** What became of a notification. "gone" is a phone that gets no more. */
 export type PushState = "sending" | "sent" | "failed" | "gone" | "unconfirmed";
+
+/** What the phone needs to show something, and lata to check the answer. */
+interface Written {
+  sealed: Sealed;
+  cancelProof: string;
+  resultKey: string;
+}
+
+/** Whether the user was asked on this phone about a sender. */
+export type AskedSender =
+  | { answer: "waiting"; push: PushState }
+  /** Within the last day. */
+  | { answer: "declined" };
 
 export interface Item {
   id: number;
@@ -320,7 +347,11 @@ export class Outbox {
       const waiting = !isFree ? "approval" : isOver ? "hourly_limit" : null;
       // If this throws, nothing is saved and nothing is cancelled.
       if (replaces !== undefined) this.#discard(db, replaces, isRemote);
-      if (waiting) this.#checkNoneWaiting(db, isRemote);
+      if (waiting) {
+        this.#checkNoneWaiting(db, isRemote);
+        // Nothing is lost, because an agent can ask about the sender again.
+        this.#closeSenders(db, "replaced");
+      }
       // By now, one that this replaces is cancelled.
       const [first] = items;
       if (answers && first && this.#isAnswered(db, answers, first.target)) {
@@ -569,7 +600,9 @@ export class Outbox {
     // One that failed never reached the user, so it doesn't count.
     const recent = db
       .prepare(
-        `SELECT count(*) AS n FROM push
+        `SELECT count(*) AS n FROM (
+           SELECT state, asked_at FROM push
+           UNION ALL SELECT state, asked_at FROM asked_sender)
          WHERE state NOT IN ('failed', 'gone') AND asked_at > ?`,
       )
       .get(this.#now() - HOUR_MS);
@@ -582,16 +615,26 @@ export class Outbox {
     return state === "sending" && isStale ? "failed" : (state as PushState);
   }
 
+  /** Always later than the one before, even if the clock was set back. */
+  #nextStamp(db: DatabaseSync): number {
+    const latest = db
+      .prepare(
+        `SELECT max(stamp) AS stamp FROM (
+           SELECT stamp FROM push UNION ALL SELECT stamp FROM asked_sender)`,
+      )
+      .get();
+    return Math.max(this.#now(), Number(latest?.stamp ?? 0) + 1);
+  }
+
   /**
    * Saves a notification that asks the user to approve a request, for the
    * caller to send. Returns null if this phone was already asked, or nothing is
-   * waiting, and "too_often" if there have been too many. `at` is always later
-   * than the one before, even if the clock was set back.
+   * waiting, and "too_often" if there have been too many.
    */
   startPush(
     id: string,
     phone: string,
-    write: () => { sealed: Sealed; cancelProof: string; resultKey: string },
+    write: () => Written,
   ): { sealed: Sealed; at: number } | "too_often" | null {
     return this.#change((db) => {
       this.#expire(db);
@@ -605,8 +648,7 @@ export class Outbox {
       }
       if (this.#recentlyAsked(db) >= PUSHES_PER_HOUR) return "too_often";
       const { sealed, cancelProof, resultKey } = write();
-      const latest = db.prepare("SELECT max(stamp) AS stamp FROM push").get();
-      const at = Math.max(this.#now(), Number(latest?.stamp ?? 0) + 1);
+      const at = this.#nextStamp(db);
       db.prepare(
         `INSERT OR REPLACE INTO push
            (request_id, sealed_id, sealed, cancel_proof, result_key, phone,
@@ -632,6 +674,257 @@ export class Outbox {
         .prepare("UPDATE push SET state = ? WHERE sealed_id = ?")
         .run(state, sealedId),
     );
+  }
+
+  /**
+   * What the user was last asked about a sender, on this phone. Throws if a
+   * remote agent may not know.
+   */
+  askedSender(
+    sender: string,
+    phone: string | null,
+    isRemote: boolean,
+  ): AskedSender | null {
+    return this.#visibleSender(this.#open(), sender, phone, isRemote);
+  }
+
+  #visibleSender(
+    db: DatabaseSync,
+    sender: string,
+    phone: string | null,
+    isRemote: boolean,
+  ): AskedSender | null {
+    const found = this.#askedSender(db, sender, phone);
+    if (found && isRemote && !found.isRemote) throw new LataError(CANNOT_ASK);
+    return found?.asked ?? null;
+  }
+
+  #askedSender(
+    db: DatabaseSync,
+    sender: string,
+    phone: string | null,
+  ): { asked: AskedSender; isRemote: boolean } | null {
+    const now = this.#now();
+    const row = db
+      .prepare(
+        `SELECT * FROM asked_sender WHERE sender = ?
+         ORDER BY stamp DESC LIMIT 1`,
+      )
+      .get(sender) as Row | undefined;
+    const isRemote = row?.is_remote === 1;
+    if (row?.answer === "declined") {
+      const isRecent = Number(row.answered_at) > now - DAY_MS;
+      return isRecent ? { asked: { answer: "declined" }, isRemote } : null;
+    }
+    const isWaiting =
+      row?.answer === "waiting" &&
+      row.phone === phone &&
+      Number(row.expires_at) > now;
+    if (!isWaiting) return null;
+    // The user never saw one that failed, so it doesn't count as asked. One that
+    // may have arrived can be sent again, but only once, or an agent that keeps
+    // checking would use up the hourly limit.
+    const push = this.#pushState(row);
+    const isLost =
+      push === "failed" ||
+      push === "gone" ||
+      (push === "unconfirmed" && !this.#wasSentAgain(db, sender, phone));
+    return isLost ? null : { asked: { answer: "waiting", push }, isRemote };
+  }
+
+  #wasSentAgain(
+    db: DatabaseSync,
+    sender: string,
+    phone: string | null,
+  ): boolean {
+    const row = db
+      .prepare(
+        `SELECT count(*) AS n FROM asked_sender
+         WHERE sender = ? AND phone = ? AND state = 'unconfirmed'
+           AND expires_at > ?`,
+      )
+      .get(sender, phone, this.#now());
+    return Number(row?.n) > 1;
+  }
+
+  /**
+   * Saves a notification that asks the user to allow a sender, for the caller to
+   * send. If they were asked already, it returns that instead, and "too_often"
+   * if there have been too many. Only one thing can wait for the user at a time,
+   * so this throws if something else does. A sender that `isKnown` accepts
+   * doesn't count, because the user added them some other way.
+   */
+  startSenderPush(
+    {
+      sender,
+      phone,
+      isRemote,
+      isKnown,
+    }: {
+      sender: string;
+      phone: string;
+      isRemote: boolean;
+      isKnown: (sender: string) => boolean;
+    },
+    write: (expiresAt: number) => Written,
+  ): { sealed: Sealed; at: number } | AskedSender | "too_often" {
+    return this.#change((db) => {
+      this.#expire(db);
+      const asked = this.#visibleSender(db, sender, phone, isRemote);
+      if (asked) return asked;
+      this.#checkNothingElse(db, phone, isRemote, isKnown);
+      if (this.#recentlyAsked(db) >= PUSHES_PER_HOUR) return "too_often";
+      const now = this.#now();
+      const expiresAt = now + EXPIRES_MS;
+      const { sealed, cancelProof, resultKey } = write(expiresAt);
+      const at = this.#nextStamp(db);
+      db.prepare(
+        `INSERT INTO asked_sender
+           (sealed_id, sender, answer, sealed, cancel_proof, result_key, phone,
+            state, asked_at, stamp, is_remote, expires_at)
+         VALUES (?, ?, 'waiting', ?, ?, ?, ?, 'sending', ?, ?, ?, ?)`,
+      ).run(
+        sealed.id,
+        sender,
+        sealed.sealed,
+        cancelProof,
+        resultKey,
+        phone,
+        now,
+        at,
+        isRemote ? 1 : 0,
+        expiresAt,
+      );
+      return { sealed, at };
+    });
+  }
+
+  /** Names what is in the way only to someone who may know about it. */
+  #checkNothingElse(
+    db: DatabaseSync,
+    phone: string,
+    isRemote: boolean,
+    isKnown: (sender: string) => boolean,
+  ): void {
+    const [send] = this.#waiting(db);
+    if (send) {
+      const id = send.id as string;
+      if (isRemote && !this.#isRemote(db, id)) throw new LataError(CANNOT_ASK);
+      throw new LataError(
+        `The user was not asked, because a send is waiting for their approval (send_id ${id}), and only one thing can at a time. Try again later.`,
+      );
+    }
+    const others = db
+      .prepare("SELECT * FROM asked_sender WHERE answer = 'waiting'")
+      .all() as Row[];
+    for (const other of others) {
+      const sender = other.sender as string;
+      if (isKnown(sender) || !this.#askedSender(db, sender, phone)) continue;
+      if (isRemote && !other.is_remote) throw new LataError(CANNOT_ASK);
+      throw new LataError(
+        `The user was not asked, because they haven't answered yet about another sender, ${sender}. Try again later.`,
+      );
+    }
+  }
+
+  /**
+   * Only now does it take the place of a request about another sender, because
+   * that may still be on the phone if this one never got there. An earlier one
+   * about the same sender stays: the user may answer either.
+   */
+  finishSenderPush(
+    sealedId: string,
+    state: Exclude<PushState, "sending">,
+  ): void {
+    this.#change((db) => {
+      db.prepare("UPDATE asked_sender SET state = ? WHERE sealed_id = ?").run(
+        state,
+        sealedId,
+      );
+      if (state === "failed" || state === "gone") return;
+      const others = db
+        .prepare(
+          `SELECT DISTINCT sender FROM asked_sender WHERE answer = 'waiting'
+           AND sender <> (SELECT sender FROM asked_sender WHERE sealed_id = ?)`,
+        )
+        .all(sealedId);
+      for (const { sender } of others) {
+        this.#closeSenders(db, "replaced", sender as string);
+      }
+    });
+  }
+
+  /** What it takes to check an answer about a sender, while it is waiting. */
+  pushedSender(
+    sealedId: string,
+  ): { cancelProof: string; resultKey: string; phone: string } | null {
+    const row = this.#open()
+      .prepare(
+        `SELECT cancel_proof, result_key, phone FROM asked_sender
+         WHERE sealed_id = ? AND answer = 'waiting' AND expires_at > ?`,
+      )
+      .get(sealedId, this.#now());
+    if (!row) return null;
+    return {
+      cancelProof: row.cancel_proof as string,
+      resultKey: row.result_key as string,
+      phone: row.phone as string,
+    };
+  }
+
+  /**
+   * Does what the user chose in the app about a sender. The caller must have
+   * checked that it was the user. `allow` gets the sender that the user was
+   * shown. If it throws, the request goes on waiting. Returns false if it isn't
+   * waiting any more.
+   */
+  answerSender(
+    sealedId: string,
+    action: "approve" | "cancel",
+    allow: (sender: string) => void,
+  ): boolean {
+    return this.#change((db) => {
+      this.#expire(db);
+      const row = db
+        .prepare(
+          `SELECT sender FROM asked_sender
+           WHERE sealed_id = ? AND answer = 'waiting'`,
+        )
+        .get(sealedId);
+      if (!row) return false;
+      const sender = row.sender as string;
+      if (action === "approve") allow(sender);
+      this.#closeSenders(
+        db,
+        action === "approve" ? "allowed" : "declined",
+        sender,
+      );
+      return true;
+    });
+  }
+
+  /** The user allowed a sender on the Mac, whatever they said before. */
+  settleSender(sender: string): void {
+    this.#change((db) => {
+      this.#closeSenders(db, "allowed", sender);
+      db.prepare(
+        "DELETE FROM asked_sender WHERE sender = ? AND answer = 'declined'",
+      ).run(sender);
+    });
+  }
+
+  /** Ends what is waiting about one sender, or about any. */
+  #closeSenders(
+    db: DatabaseSync,
+    answer: "allowed" | "declined" | "replaced",
+    sender: string | null = null,
+  ): void {
+    // The rest of the row still counts toward the hourly limit.
+    db.prepare(
+      `UPDATE asked_sender SET answer = ?, answered_at = ?, sealed = NULL,
+         cancel_proof = NULL, result_key = NULL
+       WHERE answer = 'waiting' AND sender = coalesce(?, sender)`,
+    ).run(answer, this.#now(), sender);
   }
 
   /** An open request that the user was sent a notification about. */
@@ -754,7 +1047,10 @@ export class Outbox {
       .prepare(
         `SELECT sealed, phone FROM push
          JOIN request r ON r.id = request_id
-         WHERE sealed_id = ? AND r.expires_at > ?`,
+         WHERE sealed_id = ?1 AND r.expires_at > ?2
+         UNION ALL
+         SELECT sealed, phone FROM asked_sender
+         WHERE sealed_id = ?1 AND expires_at > ?2`,
       )
       .get(sealedId, this.#now());
     if (!row?.sealed || row.phone !== pairedPhone()) return null;
@@ -1133,6 +1429,12 @@ export class Outbox {
        WHERE state = 'queued' AND request_id IN (
          SELECT id FROM request WHERE expires_at <= ?)`,
     ).run(now, now);
+    // Kept for a day, so that agents can't ask again about one that the user
+    // declined.
+    db.prepare(
+      `DELETE FROM asked_sender WHERE expires_at <= ?1
+         AND (answered_at IS NULL OR answered_at <= ?1 - ${DAY_MS})`,
+    ).run(now);
     this.#closeApprovals(db);
   }
 

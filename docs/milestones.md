@@ -148,12 +148,14 @@ Replaces the texts in 4c with notifications and a passkey ([#20](https://github.
 
 ### 4e. Allow a sender from a phone
 
-An agent can already ask to allow a sender, but the user can only confirm it on the Mac. The user should be able to confirm in the [app](design.md#in-the-app) too. Plan the details first. It doesn't depend on 4d.
+An agent can ask to allow a sender, and the user can confirm it in the [app](design.md#allow-a-sender-from-a-phone), not only on the Mac.
 
-- [ ] When the user doesn't confirm on the Mac, notify the paired phone, and show who the sender is and what allowing them means
-- [ ] Change the list only with the passkey's signature
-- [ ] Show only a valid number, short code or email, so that an agent can't add its own wording
-- [ ] Share the limits on sends waiting for approval: one request at a time, and 5 notifications an hour
+- [x] When the user doesn't confirm on the Mac, notify the paired phone, and show who the sender is and what allowing them means
+- [x] Remote agents can ask too, but only about someone who wrote recently
+- [x] Change the list only with the passkey's signature
+- [x] Show only a valid number, short code or email, so that an agent can't add its own wording
+- [x] Share the limits on sends waiting for approval: one request at a time, and 5 notifications an hour. A send takes the place of a sender
+- [ ] Live test: allow a sender from the phone, and decline one
 
 Removing a sender needs no approval, because it only narrows what agents can read.
 

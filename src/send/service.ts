@@ -1,8 +1,9 @@
 import type { Config } from "../config.ts";
 import { decodeChatId, encodeChatId } from "../cursor.ts";
 import { LataError } from "../errors.ts";
+import { notify, readPhone } from "../phone/notify.ts";
 import type { SendPush } from "../phone/push.ts";
-import type { Phone, PhoneStore } from "../phone/store.ts";
+import type { PhoneStore } from "../phone/store.ts";
 import type { ToolContext } from "../tools/messages.ts";
 import { approvalPush, cancelProof, resultKey, seal } from "./approval.ts";
 import type { Target } from "./messages-app.ts";
@@ -234,25 +235,16 @@ export class SendService {
     return this.#outbox.open().map(({ id }) => this.status(id));
   }
 
-  /** Its file may be damaged, which must not get in the way on the Mac. */
-  #phone(): Phone | null | "unreadable" {
-    try {
-      return this.#phones.paired();
-    } catch {
-      return "unreadable";
-    }
-  }
-
   /** How asking on the user's phone went. */
   #asked(request: Request): Partial<SendStatus> {
-    const phone = this.#phone();
+    const phone = readPhone(this.#phones);
     if (phone === "unreadable") return { approval_push: "phone_unreadable" };
     return phone ? approvalPushState(request, phone.credential.id) : {};
   }
 
   /** Whether the user can be asked somewhere other than on the Mac. */
   canAskOnPhone(): boolean {
-    const phone = this.#phone();
+    const phone = readPhone(this.#phones);
     return phone !== null && phone !== "unreadable" && !phone.is_gone;
   }
 
@@ -261,7 +253,7 @@ export class SendService {
    * approve on the Mac instead. Returns false if lata has asked too often.
    */
   async askOnPhone(id: string): Promise<boolean> {
-    const phone = this.#phone();
+    const phone = readPhone(this.#phones);
     // The status says why.
     if (!phone || phone === "unreadable") return true;
     const content = this.#content(id);
@@ -279,15 +271,8 @@ export class SendService {
     if (!started) return true;
     const { sealed, at } = started;
     const message = approvalPush(phone.host, sealed, texts.length, at);
-    const result = await this.#push(phone, message);
+    const result = await notify(this.#phones, this.#push, phone, message);
     this.#outbox.finishPush(sealed.id, result);
-    if (result === "gone") {
-      try {
-        this.#phones.markGone(phone.id);
-      } catch {
-        // Pairing again may then take two tries.
-      }
-    }
     return true;
   }
 

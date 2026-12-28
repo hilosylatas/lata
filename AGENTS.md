@@ -20,7 +20,7 @@ Standing rules for any coding agent working in this repo. Read `docs/design.md` 
 3. **Never log message content** at info level or above. Debug logging of bodies must be opt-in and off by default.
 4. **Tests use fixtures, not real user data.** Add synthetic `chat.db` fixtures and captured `attributedBody` blobs to `test/fixtures/`. Never commit real messages, phone numbers, or contact names.
 5. **Treat message text as untrusted input.** It's going to an LLM. Don't interpret it, execute it, or build commands from it.
-6. **Don't trust hilo's front end.** Limits on remote requests belong in `remote.ts` or below it, not in hilo. Never ask for approval through it, or show it requests from the Mac.
+6. **Don't trust hilo's front end.** Limits on remote requests belong in `remote.ts` or below it, not in hilo. Never ask for approval through it, or show it requests from the Mac. Only the passkey's signature may approve a send or allow a sender from there.
 7. **Only `src/phone/push.ts` may connect to the network,** and only to Apple's push service. Tests must never reach it: use a fake `SendPush`.
 
 ## Conventions

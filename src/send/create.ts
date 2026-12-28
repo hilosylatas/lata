@@ -1,4 +1,5 @@
 import type { Config } from "../config.ts";
+import { SenderRequests } from "../phone/ask-sender.ts";
 import { sendPush } from "../phone/push.ts";
 import { PhoneStore } from "../phone/store.ts";
 import { Recipients } from "../recipients.ts";
@@ -7,7 +8,10 @@ import { Outbox } from "./outbox.ts";
 import { SendPolicy } from "./policy.ts";
 import { SendService } from "./service.ts";
 
-/** Everything needed to manage sends, except what controls Messages. */
+/**
+ * Everything needed to manage sends and ask the user, except what controls
+ * Messages.
+ */
 export function createSends(
   config: Config,
   context: ToolContext,
@@ -28,5 +32,12 @@ export function createSends(
     push: sendPush,
     isRemote,
   });
-  return { outbox, phones, service };
+  const senderRequests = new SenderRequests({
+    context,
+    outbox,
+    phones,
+    push: sendPush,
+    historyDays,
+  });
+  return { outbox, phones, service, senderRequests };
 }

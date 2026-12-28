@@ -1,13 +1,12 @@
 import { z } from "zod";
 import type { Config } from "./config.ts";
 import type { AddressBook } from "./contacts/address-book.ts";
-import { normalizeHandle } from "./contacts/normalize.ts";
+import { isPhoneOrEmail, normalizeHandle } from "./contacts/normalize.ts";
 import { LataError } from "./errors.ts";
 import { JsonFile } from "./json-file.ts";
 
 const MAX_SENDERS = 1000;
-/** Phone numbers, emails, short codes and sender names; no control characters. */
-const SENDER = /^[\p{L}\p{N}+@._%'&() -]{1,200}$/u;
+const SHORT_CODE = /^\d{3,6}$/;
 
 const senderSchema = z.strictObject({
   sender: z.string().min(1),
@@ -68,6 +67,17 @@ export class Senders {
       (this.#contacts.has(sender) || allowed.has(this.#key(sender)));
   }
 
+  /**
+   * Whether the user knows this sender, even if unknown ones are shown. Null if
+   * they aren't on the list and Contacts can't be read.
+   */
+  knows(sender: string): boolean | null {
+    if (this.list().some((entry) => this.isSame(entry.sender, sender))) {
+      return true;
+    }
+    return this.#contacts.isAvailable() ? this.#contacts.has(sender) : null;
+  }
+
   list(): AllowedSender[] {
     return this.#file.read().senders;
   }
@@ -75,17 +85,18 @@ export class Senders {
   /** Validates a sender and returns the form in which it would be saved. */
   parse(sender: string): string {
     const key = this.#key(sender);
-    if (!SENDER.test(key)) {
+    // Anyone can text under a name, such as a bank's, so those don't count.
+    if (!isPhoneOrEmail(key) && !SHORT_CODE.test(key)) {
       throw new LataError(
-        "Not a valid sender. Use a phone number, email, short code or sender name.",
+        "Not a valid sender. Use a phone number with its area code, an email or a short code. For a sender that has a name instead, the user can add that name to a contact, as its phone number.",
       );
     }
     return key;
   }
 
-  isAllowed(sender: string): boolean {
-    const key = this.parse(sender);
-    return this.list().some((entry) => this.#key(entry.sender) === key);
+  /** Whether two handles are the same number, email or short code. */
+  isSame(a: string, b: string): boolean {
+    return this.#key(a) === this.#key(b);
   }
 
   allow(sender: string): AllowedSender {

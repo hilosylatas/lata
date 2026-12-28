@@ -10,7 +10,7 @@
 | `LATA_DENY_CHATS` | Comma-separated chats to hide. Wins over the allow list. |
 | `LATA_DEFAULT_COUNTRY_CODE` | Calling code for numbers saved without one. Default `1`. |
 | `LATA_UNKNOWN_SENDERS` | `withhold` (default) or `show`. |
-| `LATA_ALLOWED_SENDERS_FILE` | Where allowed senders are kept. Default `~/Library/Application Support/lata/allowed-senders.json`. |
+| `LATA_ALLOWED_SENDERS_FILE` | Where allowed senders are kept. Default `~/Library/Application Support/lata/allowed-senders.json`. If you change it, do so for every client that launches `lata`, for `hilo`, and for the `senders` command. What you allow on your phone is saved in `hilo`'s. |
 | `LATA_FILTERS_FILE` | Where saved filters are kept. Default `~/Library/Application Support/lata/filters.json`. |
 | `LATA_CHAT_DB`, `LATA_ADDRESS_BOOK_DIR` | Use other database locations. `lata` never sends while `LATA_CHAT_DB` is another database. |
 
@@ -59,6 +59,12 @@ To allow a sender who isn't in your contacts, ask your agent, or run this on the
 ```sh
 npm run senders -- allow "+1 555 010 0001"   # also: list, remove
 ```
+
+It can be a phone number with its area code, an email or a short code. For a sender that has a name instead of a number, add the name to a contact, as its phone number.
+
+Agents can then read that sender's texts, including those already received. If [sending](#send-texts) is on, they can also reply to a message from them without asking you.
+
+If an agent asks for this, you confirm it on the Mac or, if you [paired one](#approve-from-your-phone), on your phone. Agents that connect through [`hilo`](https://github.com/hilosylatas/hilo) can ask only on your phone, and only about someone who wrote recently. If you tap **Don't allow**, agents can't ask about that sender again for a day.
 
 ## Send texts
 
@@ -110,7 +116,9 @@ npm run phone -- pair mac.example.com   # also: status, test, remove
 
 When something needs your approval, your agent asks you on the Mac first, if it can and there are at most 5 texts. If you don't answer within a minute, or it can't ask, the phone gets a notification. Open it, check every recipient and text, then approve with Face ID or cancel. The app then shows how many texts were sent, and whether any weren't.
 
-This works for every client that launches `lata` with sending on, without more settings. `lata` sends at most 5 notifications an hour. Approved texts go out only while lata is running.
+The phone also asks you when an agent wants to [allow a sender](#allow-a-sender). It shows who that is, how often they wrote and when, but not what they wrote. If a text comes to need your approval before you answer, that takes its place, and the agent can ask again later.
+
+This works for every client that launches `lata`, without more settings. Texts also need sending to be on. `lata` sends at most 5 notifications an hour. Approved texts go out only while lata is running.
 
 A Focus can silence these notifications, so allow `lata` in its settings if you want them to get through. A paired Apple Watch can show them, but you answer on the phone.
 

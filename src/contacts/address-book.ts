@@ -1,7 +1,7 @@
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { normalizeHandle } from "./normalize.ts";
+import { normalizeEntry, normalizeHandle } from "./normalize.ts";
 
 const DB_NAME = "AddressBook-v22.abcddb";
 const REFRESH_MS = 10 * 60 * 1000;
@@ -128,11 +128,13 @@ export class AddressBook {
           for (const row of rows) {
             const name = displayName(row);
             if (!row.handle?.trim()) continue;
-            const key = normalizeHandle(row.handle, this.#countryCode);
-            if (!names.get(key)) names.set(key, name);
+            const keys = normalizeEntry(row.handle, this.#countryCode);
+            for (const key of keys) {
+              if (!names.get(key)) names.set(key, name);
+            }
             const known = contacts.get(row.owner) ?? [];
             if (name) known.push(NAME + name.toLowerCase());
-            contacts.set(row.owner, [...known, key]);
+            contacts.set(row.owner, [...known, ...keys]);
           }
           for (const keys of contacts.values()) {
             for (const key of keys) link(key, keys);

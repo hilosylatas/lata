@@ -1,5 +1,5 @@
 import type { Config } from "./config.ts";
-import { normalizeHandle } from "./contacts/normalize.ts";
+import { normalizeEntry, normalizeHandle } from "./contacts/normalize.ts";
 import { decodeChatId, encodeChatId } from "./cursor.ts";
 import type { Chat, MessageRow } from "./db/queries.ts";
 
@@ -54,10 +54,10 @@ export class ChatFilter {
 
   #keys(entries: string[]): Set<string> {
     return new Set(
-      entries.map((entry) =>
+      entries.flatMap((entry) =>
         decodeChatId(entry) === null
-          ? normalizeHandle(entry, this.#countryCode)
-          : entry,
+          ? normalizeEntry(entry, this.#countryCode)
+          : [entry],
       ),
     );
   }

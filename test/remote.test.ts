@@ -88,15 +88,21 @@ async function start(t: TestContext, env: Record<string, string> = {}) {
 const texts = ({ messages }: { messages: { text: string | null }[] }) =>
   messages.map(({ text }) => text);
 
-test("without sending, offers only the read tools, and doesn't mention the others", async (t) => {
+test("without sending, offers only to read and to ask about a sender", async (t) => {
   const { client, raw } = await start(t);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(({ name }) => name).sort(), [
+    "allow_sender",
     "get_conversation",
     "list_messages_since",
   ]);
-  assert.doesNotMatch(JSON.stringify(tools), /add_filter|allow_sender/);
-  for (const name of ["add_filter", "allow_sender", "remove_filter"]) {
+  assert.doesNotMatch(JSON.stringify(tools), /add_filter|send_message/);
+  for (const name of [
+    "add_filter",
+    "list_allowed_senders",
+    "remove_allowed_sender",
+    "remove_filter",
+  ]) {
     const { isError, text } = await raw(name, { sender: STRANGER });
     assert.ok(isError);
     assert.match(text, /not found/i);
@@ -469,6 +475,7 @@ test("with sending on, a reply goes ahead and a new conversation waits", async (
   const { fixture, ana, client, raw, log } = await start(t, SENDING);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(({ name }) => name).sort(), [
+    "allow_sender",
     "cancel_send",
     "get_conversation",
     "get_send_status",
@@ -545,6 +552,19 @@ test("never asks the user through hilo", async (t) => {
   const [content] = result.content as [{ text: string }];
   assert.equal(JSON.parse(content.text).state, "waiting_for_approval");
   assert.equal(questions, 0);
+});
+
+test("never allows a sender by itself, or logs who it is", async (t) => {
+  const { fixture, stranger, raw, history, log } = await start(t);
+  const early = await raw("allow_sender", { sender: STRANGER });
+  assert.match(early.text, /listed in withheld/);
+  fixture.message({ text: "MARKER", ...stranger });
+  const { isError, text } = await raw("allow_sender", { sender: STRANGER });
+  assert.ok(isError);
+  assert.match(text, /no phone is paired.*npm run senders/);
+  assert.deepEqual((await history({ chat: chatId(STRANGER) })).messages, []);
+  assert.match(log(), /allow_sender: refused/);
+  assert.doesNotMatch(log(), /MARKER|5550100/);
 });
 
 test("a request from the Mac looks missing, and its id never gets out", async (t) => {

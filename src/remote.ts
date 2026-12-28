@@ -1,5 +1,5 @@
-// Serves the read tools, and the send tools if the user turned them on, to hilo,
-// which passes on requests from the internet.
+// Serves the read tools, allow_sender, and the send tools if the user turned them
+// on, to hilo, which passes on requests from the internet.
 // hilo starts this and holds the other end of stdin and stdout, so no other
 // program can connect.
 //
@@ -8,7 +8,10 @@
 import { existsSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+import type {
+  CallToolResult,
+  JSONRPCMessage,
+} from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { loadConfig } from "./config.ts";
 import { createContext } from "./context.ts";
@@ -26,6 +29,7 @@ import {
   registerReadTools,
 } from "./tools/read-tools.ts";
 import { registerSendTools, SEND_INPUTS } from "./tools/send-tools.ts";
+import { registerAllowSender, SENDER_INPUTS } from "./tools/sender-tools.ts";
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -81,10 +85,14 @@ function countCall(tool: unknown): string | null {
     const minutes = Math.ceil((first + HOUR_MS - now) / 60_000);
     if (!refusing) log("too many calls; refusing more for now");
     refusing = true;
-    const advice =
-      typeof tool === "string" && Object.hasOwn(SEND_INPUTS, tool)
-        ? "Nothing was sent or cancelled by this call. To repeat a send, use the same request_id."
-        : "Use the same cursor then. No messages were skipped.";
+    const isIn = (inputs: object) =>
+      typeof tool === "string" && Object.hasOwn(inputs, tool);
+    let advice = "Use the same cursor then. No messages were skipped.";
+    if (isIn(SENDER_INPUTS)) advice = "The user was not asked by this call.";
+    if (isIn(SEND_INPUTS)) {
+      advice =
+        "Nothing was sent or cancelled by this call. To repeat a send, use the same request_id.";
+    }
     return `Too many calls. Try again in ${minutes} minutes. ${advice}`;
   }
   refusing = false;
@@ -157,6 +165,7 @@ const progress = new PublicMethod("approval/progress", PROGRESS_PER_MINUTE, {
 const inputs = new Map<unknown, z.ZodType>(
   Object.entries({
     ...READ_INPUTS,
+    ...SENDER_INPUTS,
     ...(config.sendEnabled ? SEND_INPUTS : {}),
   }).map(([name, shape]) => [name, z.object(shape)]),
 );
@@ -189,8 +198,47 @@ registerReadTools(server, context, {
   },
 });
 
-const { outbox, phones, service } = createSends(config, context, {
-  isRemote: true,
+const { outbox, phones, service, senderRequests } = createSends(
+  config,
+  context,
+  { isRemote: true },
+);
+
+/** Runs a call that asks the user, or sends. `describe` is for the log. */
+async function act<T>(
+  tool: string,
+  run: () => T | Promise<T>,
+  describe: (result: T) => string,
+  problem: string,
+): Promise<CallToolResult> {
+  try {
+    const result = await run();
+    log(`${tool}: ${describe(result)}`);
+    return { content: [{ type: "text", text: JSON.stringify(result) }] };
+  } catch (error) {
+    let message = `${problem} See the log on the Mac.`;
+    if (error instanceof LataError) {
+      message = error.message;
+      // Not the message, which can name another send or a sender.
+      log(`${tool}: refused`);
+    } else {
+      const { name, code } = error as NodeJS.ErrnoException;
+      log(`${tool}: unexpected error (${name}, ${code ?? "no code"})`);
+    }
+    return { isError: true, content: [{ type: "text", text: message }] };
+  }
+}
+
+// Without `ask`, for the same reason as for sends below.
+registerAllowSender(server, senderRequests, {
+  respond: (tool, run) =>
+    act(
+      tool,
+      run,
+      ({ state, approval_push }) =>
+        approval_push ? `${state}, notification ${approval_push}` : state,
+      "Internal error while asking.",
+    ),
 });
 
 /** Says how a send is going, without its id or who it is for. */
@@ -210,24 +258,13 @@ if (config.sendEnabled) {
     // An answer would come back through hilo, which can't be trusted with it.
     // So the user is asked only on their phone, or approves on the Mac.
     ask: async () => null,
-    respond: async (tool, run) => {
-      try {
-        const status = (await run()) as SendStatus;
-        log(`${tool}: ${describeSend(status)}`);
-        return { content: [{ type: "text", text: JSON.stringify(status) }] };
-      } catch (error) {
-        let message = "Internal error while sending. See the log on the Mac.";
-        if (error instanceof LataError) {
-          message = error.message;
-          // Not the message, which can name another send.
-          log(`${tool}: refused`);
-        } else {
-          const { name, code } = error as NodeJS.ErrnoException;
-          log(`${tool}: unexpected error (${name}, ${code ?? "no code"})`);
-        }
-        return { isError: true, content: [{ type: "text", text: message }] };
-      }
-    },
+    respond: (tool, run) =>
+      act(
+        tool,
+        run as () => Promise<SendStatus>,
+        describeSend,
+        "Internal error while sending.",
+      ),
   });
   if (config.isOwnChatDb) {
     worker = new SendWorker({
@@ -276,7 +313,7 @@ server.server.setRequestHandler(
 );
 
 // What the user chose in the app on their phone. This process can approve a
-// send, but only with the signature of the user's passkey.
+// send or allow a sender, but only with the signature of the user's passkey.
 server.server.setRequestHandler(
   z.object({
     method: z.literal("approval/answer"),
@@ -287,7 +324,9 @@ server.server.setRequestHandler(
   }),
   ({ params }) => {
     try {
-      const answer = takeAnswer({ outbox, phones }, params.id, params.answer);
+      const { senders } = context;
+      const sources = { outbox, phones, senders };
+      const answer = takeAnswer(sources, params.id, params.answer);
       answers.log(answer.result);
       return { ...answer };
     } catch (error) {

@@ -3,7 +3,11 @@ import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { AddressBook } from "../src/contacts/address-book.ts";
-import { isShortCode, normalizeHandle } from "../src/contacts/normalize.ts";
+import {
+  isShortCode,
+  normalizeEntry,
+  normalizeHandle,
+} from "../src/contacts/normalize.ts";
 import { Fixture } from "./fixtures/build-db.ts";
 
 test("normalizes phone numbers, emails and sender names", () => {
@@ -13,6 +17,9 @@ test("normalizes phone numbers, emails and sender names", () => {
     ["1 555 010 0123", "1", "+15550100123"],
     ["555-010-0123 ext. 9", "1", "+15550100123"],
     ["555-010-0123x9", "1", "+15550100123"],
+    ["090-1234-5678", "81", "+819012345678"],
+    ["090ー1234ー5678", "81", "+819012345678"],
+    ["銀行ー900", "81", "銀行ー900"],
     ["07700 900123", "44", "+447700900123"],
     ["0044 7700 900123", "44", "+447700900123"],
     ["447700900123", "44", "+447700900123"],
@@ -24,6 +31,49 @@ test("normalizes phone numbers, emails and sender names", () => {
   ];
   for (const [raw, country, expected] of cases) {
     assert.equal(normalizeHandle(raw, country), expected, raw);
+  }
+});
+
+test("finds a whole number in what the user typed, and keeps the text", () => {
+  const cases: [string, string, string[]][] = [
+    ["+7 999 123-45-67 моб", "7", ["+79991234567"]],
+    ["моб +7 999 123-45-67", "7", ["+79991234567"]],
+    ["090-1234-5678（自宅）", "81", ["+819012345678"]],
+    ["090ー1234ー5678 自宅", "81", ["+819012345678"]],
+    ["+1 555 010 0123 mobile", "1", ["+15550100123"]],
+    ["携帯090-1234-5678", "81", ["+819012345678"]],
+    ["моб+7 999 123-45-67", "7", ["+79991234567"]],
+    ["моб 999/123/45/67", "7", ["+79991234567"]],
+    ["моб 1 555 010 0123", "1", ["+15550100123"]],
+    // This could be a 2 that belongs to the label, or to the number.
+    ["Home2 (555) 010-0123", "1", []],
+    ["Büro 2 030 123456", "49", []],
+    ["work2: 090-1234-5678", "81", []],
+    ["work2+81 90-1234-5678", "81", []],
+    ["Büro 12 030 1234567", "49", []],
+    ["Office 2) 030 1234567", "49", []],
+    ["Home 030 1234567 (2)", "49", ["+49301234567"]],
+    // Many countries write numbers without a leading 0.
+    ["138 0013 8000 手机", "86", ["+8613800138000"]],
+    ["手机 138 0013 8000", "86", ["+8613800138000"]],
+    ["κινητό 694 123 4567", "30", ["+306941234567"]],
+    ["999 123-45-67 моб", "7", ["+79991234567"]],
+    // A number in the label isn't part of the phone number.
+    ["+44 20 7946 0000 office 2", "44", ["+442079460000"]],
+    ["HSBC 08001234567", "44", ["+448001234567"]],
+    // Not a whole phone number, so this is only a name.
+    ["Банк 900", "7", []],
+    ["AMAZON2", "1", []],
+    ["mobile", "1", []],
+  ];
+  for (const [raw, country, numbers] of cases) {
+    const expected = [raw.toLowerCase(), ...numbers];
+    assert.deepEqual(normalizeEntry(raw, country), expected, raw);
+    // A sender who chose this as their name is never taken for the number.
+    assert.equal(normalizeHandle(raw, country), raw.toLowerCase(), raw);
+  }
+  for (const plain of ["(555) 010-0123", "55501", "Ana@Example.com"]) {
+    assert.deepEqual(normalizeEntry(plain, "1"), [normalizeHandle(plain, "1")]);
   }
 });
 
@@ -55,6 +105,23 @@ test("resolves names across accounts", (t) => {
   assert.equal(book.nameFor("+15550100001"), "Ana Example");
   assert.equal(book.nameFor("office@example.com"), "Example Dental");
   assert.equal(book.nameFor("+15550100009"), null);
+});
+
+test("a labelled number in Contacts matches, and so does a sender name", (t) => {
+  const fixture = new Fixture();
+  t.after(() => fixture.cleanup());
+  fixture.contacts("A", [
+    { first: "Ana", phones: ["+1 555 010 0001 моб"] },
+    { organization: "Bank", phones: ["Банк 900"] },
+    { organization: "Shop", phones: ["Shop 555 010 0003"] },
+  ]);
+  const book = new AddressBook(fixture.addressBookDir, "1");
+  assert.equal(book.nameFor("+15550100001"), "Ana");
+  assert.equal(book.nameFor("БАНК 900"), "Bank");
+  assert.ok(!book.has("900"));
+  assert.equal(book.nameFor("SHOP 555 010 0003"), "Shop");
+  // A stranger can't pass for Ana by having her number in their name.
+  assert.ok(!book.has("Ana +1 555 010 0001"));
 });
 
 test("no Contacts data is fine; a folder that can't be read is not", (t) => {

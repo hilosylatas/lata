@@ -4,6 +4,7 @@ import type { ChatDb } from "../db/connection.ts";
 import type { Outbox } from "../send/outbox.ts";
 import { countProgress, type Progress } from "../send/progress.ts";
 import { currentStates } from "../send/verify.ts";
+import type { Senders } from "../senders.ts";
 import { pairingResultKey, readPairing } from "./pairing.ts";
 import { isApprovedBy } from "./passkey.ts";
 import type { StoppedSends } from "./stopped.ts";
@@ -53,6 +54,7 @@ function parse<T>(schema: z.ZodType<T>, text: string): T | null {
 interface Sources {
   outbox: Outbox;
   phones: PhoneStore;
+  senders: Senders;
   /** Knows what became of each text, also after lata stopped watching it. */
   chatDb: ChatDb;
   stopped: StoppedSends;
@@ -96,9 +98,44 @@ function takePairing(
   return isSamePhone ? paired(current.secret) : { result: "gone" };
 }
 
+/**
+ * About a sender that an agent asked to allow. The same results as for a batch,
+ * because hilo passes on only those.
+ */
+function takeSenderAnswer(
+  { outbox, phones, senders }: Pick<Sources, "outbox" | "phones" | "senders">,
+  id: string,
+  answer: Exclude<z.infer<typeof schema>, { action: "pair" }>,
+): AnswerResult {
+  const request = outbox.pushedSender(id);
+  const phone = phones.paired();
+  if (!request || phone?.credential.id !== request.phone) {
+    return { result: "gone" };
+  }
+  const { action } = answer;
+  const isUser =
+    action === "cancel"
+      ? isSame(answer.proof, request.cancelProof)
+      : isApprovedBy(phone, id, answer);
+  if (!isUser) return { result: "refused" };
+  // Checks again that it is still waiting, because all this took time.
+  const isDone = outbox.answerSender(id, action, (sender) => {
+    senders.allow(sender);
+  });
+  if (!isDone) return { result: "gone" };
+  const result = action === "cancel" ? "cancelled" : "approved";
+  const proof = prove(request.resultKey, `${result} 1`);
+  return { result, count: 1, proof };
+}
+
 /** How sending goes, for the phone that approved it. Changes nothing. */
 export function tellProgress(
-  { outbox, phones, chatDb, stopped }: Sources,
+  {
+    outbox,
+    phones,
+    chatDb,
+    stopped,
+  }: Pick<Sources, "outbox" | "phones" | "chatDb" | "stopped">,
   id: string,
   text: string,
 ): ProgressResult {
@@ -127,17 +164,18 @@ export function tellProgress(
   };
 }
 
-/** `id` is that of an encrypted batch, or of a pairing. */
+/** `id` is that of an encrypted batch or sender, or of a pairing. */
 export function takeAnswer(
-  { outbox, phones }: Pick<Sources, "outbox" | "phones">,
+  sources: Pick<Sources, "outbox" | "phones" | "senders">,
   id: string,
   text: string,
 ): AnswerResult {
+  const { outbox, phones } = sources;
   const answer = parse(schema, text);
   if (!answer) return { result: "refused" };
   if (answer.action === "pair") return takePairing(phones, id, answer.sealed);
   const batch = outbox.pushed(id);
-  if (!batch) return { result: "gone" };
+  if (!batch) return takeSenderAnswer(sources, id, answer);
   // A phone that was removed or replaced can't even cancel.
   const phone = phones.paired();
   if (phone?.credential.id !== batch.phone) return { result: "gone" };

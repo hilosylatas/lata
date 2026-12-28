@@ -107,7 +107,7 @@ function setUp(t: TestContext, env: Record<string, string> = {}) {
     results,
     ask,
     answer: (id: string, text: string) =>
-      takeAnswer({ outbox, phones }, id, text),
+      takeAnswer({ outbox, phones, senders: context.senders }, id, text),
     tell: (id: string, text: string) =>
       tellProgress(
         { outbox, phones, chatDb: context.chatDb, stopped },
