@@ -1,3 +1,7 @@
+import libphonenumber from "google-libphonenumber";
+
+const phoneNumbers = libphonenumber.PhoneNumberUtil.getInstance();
+
 /** Longest digits-only sender we treat as a short code, not a phone number. */
 const MAX_SHORT_CODE_DIGITS = 6;
 /**
@@ -28,8 +32,47 @@ export function normalizeHandle(raw: string, countryCode: string): string {
   if (withoutExtension.startsWith("+")) return `+${digits}`;
   if (digits.length <= MAX_SHORT_CODE_DIGITS) return digits;
   if (digits.startsWith("00")) return `+${digits.slice(2)}`;
+  const known = fromLibrary(digits, countryCode);
+  if (known) return known;
+  // Not a number the library knows, such as one from a new range.
   if (digits.startsWith(countryCode) && digits.length > 10) return `+${digits}`;
   return `+${countryCode}${digits.replace(/^0/, "")}`;
+}
+
+/**
+ * What to dial before a national number differs by country: 0 in many, 8 in
+ * Russia, 06 in Hungary. In Italy a leading 0 is part of the number. Takes only
+ * digits, because the library also finds numbers inside other text. Returns null
+ * if they aren't a valid number.
+ */
+function fromLibrary(digits: string, countryCode: string): string | null {
+  try {
+    // Some long numbers are valid with the country code already there and
+    // without it. The library would choose the second, which is less likely.
+    if (
+      digits.length > 10 &&
+      digits.startsWith(countryCode) &&
+      phoneNumbers.isValidNumber(phoneNumbers.parse(`+${digits}`))
+    ) {
+      return `+${digits}`;
+    }
+    const region = phoneNumbers.getRegionCodeForCountryCode(
+      Number(countryCode),
+    );
+    const number = phoneNumbers.parse(digits, region);
+    if (!phoneNumbers.isValidNumber(number)) return null;
+    // The library drops other prefixes too, such as carrier codes. A sender with
+    // extra digits in front of a contact's number isn't that contact.
+    const national = phoneNumbers.getNationalSignificantNumber(number);
+    const trunk = phoneNumbers.getNddPrefixForRegion(region, true) ?? "";
+    return ["", countryCode, trunk].some(
+      (prefix) => digits === prefix + national,
+    )
+      ? `+${countryCode}${national}`
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Numbers with country code 1 always have 10 more digits. */
