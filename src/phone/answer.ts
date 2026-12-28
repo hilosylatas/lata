@@ -1,12 +1,14 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { ChatDb } from "../db/connection.ts";
+import type { Recipients } from "../recipients.ts";
+import type { Target } from "../send/messages-app.ts";
 import type { Outbox } from "../send/outbox.ts";
 import { countProgress, type Progress } from "../send/progress.ts";
 import { currentStates } from "../send/verify.ts";
 import type { Senders } from "../senders.ts";
 import { pairingResultKey, readPairing } from "./pairing.ts";
-import { isApprovedBy } from "./passkey.ts";
+import { allowChallenge, isApprovedBy } from "./passkey.ts";
 import type { StoppedSends } from "./stopped.ts";
 import type { PhoneStore } from "./store.ts";
 
@@ -55,6 +57,7 @@ interface Sources {
   outbox: Outbox;
   phones: PhoneStore;
   senders: Senders;
+  recipients: Recipients;
   /** Knows what became of each text, also after lata stopped watching it. */
   chatDb: ChatDb;
   stopped: StoppedSends;
@@ -64,6 +67,9 @@ function isSame(a: string, b: string): boolean {
   const [left, right] = [Buffer.from(a), Buffer.from(b)];
   return left.length === right.length && timingSafeEqual(left, right);
 }
+
+/** The recipient couldn't be saved, so nothing was approved. */
+class NotSaved extends Error {}
 
 /** The app makes the same, and shows the result only if they match. */
 const prove = (key: string, result: string) =>
@@ -166,11 +172,11 @@ export function tellProgress(
 
 /** `id` is that of an encrypted batch or sender, or of a pairing. */
 export function takeAnswer(
-  sources: Pick<Sources, "outbox" | "phones" | "senders">,
+  sources: Pick<Sources, "outbox" | "phones" | "senders" | "recipients">,
   id: string,
   text: string,
 ): AnswerResult {
-  const { outbox, phones } = sources;
+  const { outbox, phones, recipients } = sources;
   const answer = parse(schema, text);
   if (!answer) return { result: "refused" };
   if (answer.action === "pair") return takePairing(phones, id, answer.sealed);
@@ -182,16 +188,36 @@ export function takeAnswer(
   const finish = (
     result: "approved" | "cancelled",
     count: number | null,
+    isAllowed = false,
   ): AnswerResult => {
     if (count === null) return { result: "gone" };
-    const proof = prove(batch.resultKey, `${result} ${count}`);
+    // Which answer arrived first is only certain here, so the proof says whether
+    // the recipient was allowed. hilo passes it on without reading it.
+    const proof = prove(
+      batch.resultKey,
+      `${result} ${count}${isAllowed ? " allowed" : ""}`,
+    );
     return { result, count, proof };
   };
   if (answer.action === "cancel") {
     if (!isSame(answer.proof, batch.cancelProof)) return { result: "refused" };
     return finish("cancelled", outbox.answerPush(id, "cancel"));
   }
-  if (!isApprovedBy(phone, id, answer)) return { result: "refused" };
+  // The signature itself says whether the user also allowed the recipient, so
+  // hilo can't add that, or leave it out.
+  const allows =
+    batch.offersAllow && isApprovedBy(phone, allowChallenge(id), answer);
+  if (!allows && !isApprovedBy(phone, id, answer)) {
+    return { result: "refused" };
+  }
+  const allow = (target: Target) => {
+    try {
+      if (target.kind === "group") recipients.allowGroup(target.guid);
+      else recipients.allow(target.handle);
+    } catch {
+      throw new NotSaved();
+    }
+  };
   // An older app doesn't say it, so approving there allows only these texts.
   // hilo can't make this proof. If it leaves it out, lata only asks sooner.
   const { alsoAllows, resultKey } = batch;
@@ -203,5 +229,17 @@ export function takeAnswer(
       prove(resultKey, `also allows ${alsoAllows}`),
     );
   // Checks again that it is still waiting, because all this took time.
-  return finish("approved", outbox.answerPush(id, "approve", isTold));
+  try {
+    const count = outbox.answerPush(
+      id,
+      "approve",
+      isTold,
+      allows ? allow : null,
+    );
+    return finish("approved", count, allows);
+  } catch (error) {
+    // Not "try again", because the user has to approve without allowing.
+    if (error instanceof NotSaved) return { result: "refused" };
+    throw error;
+  }
 }

@@ -154,7 +154,11 @@ function setUp(
     requestsFor,
     allowed: () => senders.list().map(({ sender }) => sender),
     answer: (id: string, text: string) =>
-      takeAnswer({ outbox, phones, senders }, id, text),
+      takeAnswer(
+        { outbox, phones, senders, recipients: new Recipients(config) },
+        id,
+        text,
+      ),
     tell: (id: string, text: string) => {
       const { chatDb } = context;
       const stopped = new StoppedSends();

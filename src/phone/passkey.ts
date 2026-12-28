@@ -19,12 +19,20 @@ const sha256 = (data: string | Uint8Array) =>
   createHash("sha256").update(data).digest();
 
 /**
- * Whether the user approved exactly this batch, on the approval page. The
- * challenge is the batch's ID, which is the hash of what the page showed.
+ * What the passkey signs instead of the batch's ID, if the user also allows the
+ * recipient from now on. The app must make the same.
+ */
+export const allowChallenge = (batchId: string) =>
+  sha256(`allow recipient ${batchId}`).toString("base64url");
+
+/**
+ * Whether the user approved exactly this, on the approval page. The challenge is
+ * the batch's ID, which is the hash of what the page showed, or `allowChallenge`
+ * of that.
  */
 export function isApprovedBy(
   { credential, page }: Pick<Phone, "credential" | "page">,
-  batchId: string,
+  challenge: string,
   assertion: Assertion,
 ): boolean {
   try {
@@ -34,7 +42,7 @@ export function isApprovedBy(
     const client = JSON.parse(clientData.toString("utf8"));
     const isExpected =
       client.type === "webauthn.get" &&
-      client.challenge === batchId &&
+      client.challenge === challenge &&
       client.origin === origin &&
       // Another site could frame the page, and cover what it shows.
       (client.crossOrigin === undefined || client.crossOrigin === false) &&

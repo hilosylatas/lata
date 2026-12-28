@@ -39,5 +39,5 @@ export function createSends(
     push: sendPush,
     historyDays,
   });
-  return { outbox, phones, service, senderRequests };
+  return { outbox, phones, recipients, service, senderRequests };
 }

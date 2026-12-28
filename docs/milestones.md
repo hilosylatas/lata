@@ -163,12 +163,14 @@ Removing a sender needs no approval, because it only narrows what agents can rea
 
 ### 4f. Allow a recipient while approving
 
-Today the user can add an [allowed recipient](design.md#sending) only on the Mac. When approving a single text to one person in the app, they should be able to stop being asked about that person.
+When approving a single text in the [app](design.md#allow-a-recipient-while-approving), the user can stop being asked about that recipient. Without this, they can do that only on the Mac.
 
-- [ ] A checkbox on the approval screen, off by default: "Don't ask me again when sending messages to [name]". Show the number or email too, because that is what gets allowed
-- [ ] Only for one text to one person, not for a batch or a group
-- [ ] lata adds the recipient that it has for that text, and only with proof that the user checked the box, which hilo can't make
-- [ ] Agents can't ask for this, or check the box
-- [ ] The hourly limit still applies, and the user can remove the person on the Mac
+- [x] A checkbox on the approval screen, off by default: "Don't ask me again when sending messages to [name]". It shows the number or email too, because that is what gets allowed
+- [x] Only for one text to one recipient, not for a batch
+- [x] Groups, and people who aren't in Contacts, only if the user turns that on in lata's settings
+- [x] lata adds the recipient that it has for that text, and only if the passkey signed that choice
+- [x] Agents can't ask for this, or check the box
+- [x] The hourly limit still applies, and the user can remove the recipient on the Mac
+- [ ] Live test with a person and a group
 
 **Done when:** the user checks the box while approving a text on the phone, and the next text to that person goes out without approval.

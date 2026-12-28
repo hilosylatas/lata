@@ -81,17 +81,26 @@ export class SendPolicy {
   readonly #senders: Senders;
   readonly #replyMs: number;
   readonly #historyDays: number | null;
+  readonly #config: Pick<
+    Config,
+    "allowGroupRecipients" | "allowUnknownRecipients"
+  >;
 
   constructor(
     config: Pick<
       Config,
-      "allowedSendersPath" | "defaultCountryCode" | "sendReplyDays"
+      | "allowedSendersPath"
+      | "allowGroupRecipients"
+      | "allowUnknownRecipients"
+      | "defaultCountryCode"
+      | "sendReplyDays"
     >,
     context: ToolContext,
     recipients: Recipients,
     /** How many days back the agent can read. Null if there is no limit. */
     historyDays: number | null = null,
   ) {
+    this.#config = config;
     this.#context = context;
     this.#recipients = recipients;
     // Even if the user lets agents read what strangers write, a text from one
@@ -150,11 +159,32 @@ export class SendPolicy {
     );
   }
 
-  /** Whether the user lets agents text them, or all in a group, at any time. */
+  /** Whether the user lets agents text them, or the group, at any time. */
   isAllowed(target: Target): boolean {
-    const people =
-      target.kind === "person" ? [target.handle] : (this.members(target) ?? []);
-    return people.length > 0 && this.#recipients.includesAll(people);
+    if (target.kind === "person") {
+      return this.#recipients.includesAll([target.handle]);
+    }
+    const members = this.members(target) ?? [];
+    // Nobody is in a group that no longer exists.
+    if (members.length === 0) return false;
+    return (
+      this.#recipients.includesGroup(target.guid) ||
+      this.#recipients.includesAll(members)
+    );
+  }
+
+  /**
+   * Whether the user can choose, when approving a text on their phone, not to be
+   * asked about this recipient again.
+   */
+  canOfferToAllow(target: Target): boolean {
+    const { allowGroupRecipients, allowUnknownRecipients } = this.#config;
+    const recipient = this.describe(target, null);
+    if (recipient.kind === "group") return allowGroupRecipients;
+    return (
+      recipient.kind === "person" &&
+      (recipient.name !== null || allowUnknownRecipients)
+    );
   }
 
   /**

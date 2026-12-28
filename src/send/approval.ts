@@ -27,6 +27,8 @@ export interface ApprovalContent {
   texts: { to: Recipient; text: string | null }[];
   /** How many more texts approving allows. Left out if only these. */
   also_allows?: number;
+  /** Lets the user allow the recipient from now on. Left out if they can't. */
+  offers_allow?: true;
   /** The passkey that the app must ask for. */
   credential: string;
 }
