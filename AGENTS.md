@@ -29,6 +29,8 @@ Standing rules for any coding agent working in this repo. Read `docs/design.md` 
 - Apple timestamps are nanoseconds since 2001-01-01 UTC. Convert at the boundary and return ISO 8601 strings.
 - Cursors are opaque strings to clients (base64 of the last `message.ROWID` is fine). Don't leak internal schema in tool outputs.
 - What the user reads is in `src/locales/`, as whole sentences with `{{placeholders}}`. A key is the file that uses it, then a name: `t("recipient.missingGroup")` in `recipient.ts`. Give each a note in `notes.json`, follow `docs/glossary.md`, and add a language to `i18n.ts` only once a fluent speaker has checked it. Text for agents and logs stays in English, in the code.
+- If you change what an English text means, change every translation in the same pull request. List each changed translation in its description, so that a fluent speaker can check it.
+- etiqueta shows some of the same sentences, and its `test/notes.json` says which. If you change one here, change it there too, in every language.
 - Tool outputs are for agents: compact JSON, stable field names, no decorative text.
 
 ## Commands
