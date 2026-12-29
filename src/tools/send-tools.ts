@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import type { Texts } from "../i18n.ts";
 import type { Preview, SendService, SendStatus } from "../send/service.ts";
 import { READ_ONLY } from "./read-tools.ts";
 import { within } from "./within.ts";
@@ -84,6 +85,7 @@ const PAUSED: Record<string, string> = {
 };
 
 export interface SendToolOptions {
+  texts: Texts;
   respond: (tool: string, run: () => unknown) => Promise<CallToolResult>;
   /** Asks the user directly. Null if there was no answer. */
   ask: (preview: Preview) => Promise<boolean | null>;
@@ -142,6 +144,7 @@ export function registerSendTools(
   server: McpServer,
   service: SendService,
   {
+    texts: { t },
     respond,
     ask,
     isRemote = false,
@@ -209,7 +212,7 @@ export function registerSendTools(
   server.registerTool(
     "reply",
     {
-      title: "Reply to a text message",
+      title: t("send-tools.replyTitle"),
       description: `Answer the latest text in a chat, without asking the user. It works once after someone the user knows has written, for some days, and only if neither the user nor an agent has written there since. In a group, everyone gets it. Otherwise it is refused, unless the user allowed everyone in the chat. Put the whole answer in one text, because a second needs approval, with send_message. ${RULES} If the state is queued, sending or waiting_for_approval, check later with get_send_status. ${RESULTS}`,
       inputSchema: SEND_INPUTS.reply,
       annotations: SENDS,
@@ -225,7 +228,7 @@ export function registerSendTools(
   server.registerTool(
     "send_message",
     {
-      title: "Send a text message",
+      title: t("send-tools.sendMessageTitle"),
       description: `Send one text by iMessage, or by SMS or RCS if iMessage fails. ${APPROVAL} ${RULES} If the state is queued, sending or waiting_for_approval, check later with get_send_status. ${RESULTS}`,
       inputSchema: SEND_INPUTS.send_message,
       annotations: SENDS,
@@ -243,7 +246,7 @@ export function registerSendTools(
   server.registerTool(
     "send_batch",
     {
-      title: "Send a batch of text messages",
+      title: t("send-tools.sendBatchTitle"),
       description: `Send separate texts to several recipients, each with its own wording. The user approves the whole batch once. Texts go out one at a time, some seconds apart, so use get_send_status to follow it. A batch pauses if several texts in a row don't go through.${size} ${APPROVAL} ${RULES} ${RESULTS}`,
       inputSchema: SEND_INPUTS.send_batch,
       annotations: SENDS,
@@ -257,7 +260,7 @@ export function registerSendTools(
   server.registerTool(
     "get_send_status",
     {
-      title: "Check on sent texts",
+      title: t("send-tools.getSendStatusTitle"),
       description: `What became of a send. ${RESULTS}`,
       inputSchema: SEND_INPUTS.get_send_status,
       annotations: READ_ONLY,
@@ -269,7 +272,7 @@ export function registerSendTools(
   server.registerTool(
     "cancel_send",
     {
-      title: "Cancel a send",
+      title: t("send-tools.cancelSendTitle"),
       description:
         "Cancel the texts of a send that haven't gone out yet. Texts already sent can't be taken back.",
       inputSchema: SEND_INPUTS.cancel_send,

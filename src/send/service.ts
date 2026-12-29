@@ -1,6 +1,7 @@
 import type { Config } from "../config.ts";
 import { decodeChatId, encodeChatId } from "../cursor.ts";
 import { LataError } from "../errors.ts";
+import type { Texts } from "../i18n.ts";
 import { notify, readPhone } from "../phone/notify.ts";
 import type { SendPush } from "../phone/push.ts";
 import type { PhoneStore } from "../phone/store.ts";
@@ -271,7 +272,9 @@ export class SendService {
     if (started === "too_often") return false;
     if (!started) return true;
     const { sealed, at } = started;
-    const message = approvalPush(phone.host, sealed, texts.length, at);
+    const { language } = content;
+    const count = texts.length;
+    const message = approvalPush(phone.host, sealed, count, at, language);
     const result = await notify(this.#phones, this.#push, phone, message);
     this.#outbox.finishPush(sealed.id, result);
     return true;
@@ -284,6 +287,7 @@ export class SendService {
       texts: texts.map(({ to, text }) => ({ to, text })),
       ...(also_allows === null ? {} : { also_allows }),
       ...(this.#offersAllow(request) ? { offers_allow: true as const } : {}),
+      language: this.#context.texts.language,
       expires_at: new Date(request.expiresAt).toISOString(),
     };
   }
@@ -345,11 +349,17 @@ export class SendService {
  * Lists the texts for the user to check. Each line of a text is marked, so that
  * a text can't pass for another recipient.
  */
-export function formatPreview({ texts }: Preview): string {
-  return texts
+export function formatPreview(preview: Preview, texts: Texts): string {
+  const { t } = texts;
+  return preview.texts
     .map(({ to, text }, index) => {
-      const lines = (text ?? "(deleted)").replace(/^/gm, "  | ");
-      return `${index + 1}. To: ${formatRecipient(to)}\n${lines}`;
+      const recipient = formatRecipient(to, texts);
+      const heading = t("service.previewText", {
+        number: index + 1,
+        recipient,
+      });
+      const lines = (text ?? t("service.deletedText")).replace(/^/gm, "  | ");
+      return `${heading}\n${lines}`;
     })
     .join("\n\n");
 }

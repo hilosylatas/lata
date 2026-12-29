@@ -5,6 +5,7 @@
 //   npm run phone -- remove
 import { loadConfig, parseHost } from "./config.ts";
 import { LataError } from "./errors.ts";
+import { textsFor } from "./i18n.ts";
 import { newPairing, pairingLink } from "./phone/pairing.ts";
 import { sendPush } from "./phone/push.ts";
 import { drawQr, qrSquares } from "./phone/qr.ts";
@@ -26,7 +27,9 @@ const RESULTS = {
 };
 
 async function sendTest(phone: Phone): Promise<void> {
-  const result = await sendPush(phone, { test: true, host: phone.host });
+  const { host } = phone;
+  const { language } = textsFor(config);
+  const result = await sendPush(phone, { test: true, host, language });
   if (result === "gone") phones.markGone(phone.id);
   console.log(RESULTS[result]);
   if (result !== "sent") process.exitCode = 1;

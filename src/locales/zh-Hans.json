@@ -1,0 +1,47 @@
+{
+  "approval": {
+    "alsoAllows_other": "批准后，还会允许 AI 智能体再发送 {{count}} 条信息，而无需询问你。"
+  },
+  "outbox-cli": {
+    "approved": "已批准。lata 运行并打开发送功能时，信息就会发出。",
+    "confirm": "输入 {{answer}} 以发送：",
+    "notApproved": "未批准。信息仍在等待批准。",
+    "textCount_other": "{{count}} 条信息"
+  },
+  "read-tools": {
+    "getConversationTitle": "获取一个对话的近期信息",
+    "listMessagesSinceTitle": "列出新信息"
+  },
+  "recipient": {
+    "groupLastUsed_other": "群组对话（{{count}} 人），上次使用：{{date}}。成员：",
+    "groupName": "名称（任何成员都可以更改）：\"{{title}}\"",
+    "groupNeverUsed_other": "群组对话（{{count}} 人），从未使用。成员：",
+    "missingGroup": "已不存在的群组对话",
+    "notInContacts": "{{handle}}（不在通讯录中）",
+    "person": "{{name}}（{{handle}}）"
+  },
+  "send-tools": {
+    "cancelSendTitle": "取消发送",
+    "getSendStatusTitle": "查看信息的发送状态",
+    "replyTitle": "回复信息",
+    "sendBatchTitle": "批量发送信息",
+    "sendMessageTitle": "发送信息"
+  },
+  "sender-tools": {
+    "allowSenderTitle": "允许发件人"
+  },
+  "server": {
+    "addFilterTitle": "保存新的过滤规则",
+    "allowSender": "允许 {{sender}} 吗？此发件人不在你的通讯录中。AI 智能体将可以读取此发件人发来的信息，包括已经收到的信息，并可以回复对方发来的信息，而无需询问你。",
+    "allowSenderMaybeKnown": "允许 {{sender}} 吗？lata 现在无法读取你的通讯录，因此无法判断此发件人是否在其中。AI 智能体将可以读取此发件人发来的信息，包括已经收到的信息，并可以回复对方发来的信息，而无需询问你。",
+    "listAllowedSendersTitle": "列出已允许的发件人",
+    "listFiltersTitle": "列出已保存的过滤规则",
+    "removeAllowedSenderTitle": "移除已允许的发件人",
+    "removeFilterTitle": "移除已保存的过滤规则",
+    "sendTexts_other": "要从你的账户发送这 {{count}} 条信息吗？"
+  },
+  "service": {
+    "deletedText": "（已删除）",
+    "previewText": "{{number}}. 收件人：{{recipient}}"
+  }
+}

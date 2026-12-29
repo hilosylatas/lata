@@ -325,7 +325,12 @@ test("stops on endless input, and when hilo goes away", async (t) => {
   assert.deepEqual(await once(abandoned, "exit"), [0, null]);
 });
 
-const CONTENT = { credential: "", expires_at: "", texts: [] };
+const CONTENT = {
+  credential: "",
+  expires_at: "",
+  language: "en",
+  texts: [],
+};
 
 test("hands out only encrypted approvals, by exact id, and never as a tool", async (t) => {
   const { fixture, client, raw, log } = await start(t);

@@ -17,6 +17,7 @@ import { z } from "zod";
 import { loadConfig } from "../src/config.ts";
 import { createContext } from "../src/context.ts";
 import type { ChatDb } from "../src/db/connection.ts";
+import { createTexts } from "../src/i18n.ts";
 import { takeAnswer, tellProgress } from "../src/phone/answer.ts";
 import { newPairing, pairingLink } from "../src/phone/pairing.ts";
 import {
@@ -277,7 +278,7 @@ test("the user approves on a paired phone, once", async (t) => {
   const { id, push } = await ask("MARKER");
   assert.deepEqual(
     { ...push, id: "", key: "", at: 0 },
-    { v: 2, host: HOST, id: "", key: "", count: 1, at: 0 },
+    { v: 2, host: HOST, id: "", key: "", count: 1, at: 0, language: "en" },
   );
   assert.equal(service.status(id).approval_push, "sent");
   assert.ok(outbox.sealed(push.id, () => phone.credential));
@@ -798,6 +799,7 @@ test("tells the agent what the user can do", async (t) => {
   results.push("gone", "sent");
   const server = new McpServer({ name: "test", version: "0" });
   registerSendTools(server, service, {
+    texts: createTexts(["en"]),
     respond: async (_, run) => ({
       content: [{ type: "text", text: JSON.stringify(await run()) }],
     }),
@@ -953,6 +955,7 @@ test("a slow notification doesn't hold up the answer to the agent", async (t) =>
   });
   const server = new McpServer({ name: "test", version: "0" });
   registerSendTools(server, service, {
+    texts: createTexts(["en"]),
     respond: async (_, run) => ({
       content: [{ type: "text", text: JSON.stringify(await run()) }],
     }),

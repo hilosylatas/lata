@@ -231,6 +231,7 @@ async function act<T>(
 
 // Without `ask`, for the same reason as for sends below.
 registerAllowSender(server, senderRequests, {
+  texts: context.texts,
   respond: (tool, run) =>
     act(
       tool,
@@ -254,6 +255,7 @@ function describeSend({ state, reason, approval_push, counts }: SendStatus) {
 let worker: SendWorker | null = null;
 if (config.sendEnabled) {
   registerSendTools(server, service, {
+    texts: context.texts,
     isRemote: true,
     // An answer would come back through hilo, which can't be trusted with it.
     // So the user is asked only on their phone, or approves on the Mac.

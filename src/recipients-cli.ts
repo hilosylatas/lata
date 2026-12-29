@@ -18,8 +18,10 @@ const [command, recipient, ...rest] = process.argv.slice(2);
 /** Who is in it, if Messages can be read. */
 function describeGroup(guid: string): string {
   try {
-    const policy = new SendPolicy(config, createContext(config), recipients);
-    return formatRecipient(policy.describe({ kind: "group", guid }, null));
+    const context = createContext(config);
+    const policy = new SendPolicy(config, context, recipients);
+    const group = policy.describe({ kind: "group", guid }, null);
+    return formatRecipient(group, context.texts);
   } catch {
     return "A group. Messages can't be read, so it can't say which.";
   }
