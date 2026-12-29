@@ -14,16 +14,22 @@ const USAGE =
   "Usage: npm run outbox -- list | stop | show <send_id> | approve <send_id> | cancel <send_id> | pause <send_id> | resume <send_id>";
 
 const config = loadConfig();
-const { service } = createSends(config, createContext(config));
+const context = createContext(config);
+const { service } = createSends(config, context);
+// Only what the user reads to approve is in their language.
+const { texts } = context;
+const { t } = texts;
+/** The same in every language, so that the docs can say what to type. */
+const YES = "yes";
 
 function show(id: string): void {
   const preview = service.preview(id);
-  const { length } = preview.texts;
+  const count = preview.texts.length;
   console.log(
-    `${formatPreview(preview)}\n\n${length} text${length === 1 ? "" : "s"}`,
+    `${formatPreview(preview, texts)}\n\n${t("outbox-cli.textCount", { count })}`,
   );
   const { also_allows } = preview;
-  if (also_allows !== null) console.log(alsoAllowsNote(also_allows));
+  if (also_allows !== null) console.log(alsoAllowsNote(also_allows, texts));
 }
 
 async function approve(id: string): Promise<void> {
@@ -39,14 +45,16 @@ async function approve(id: string): Promise<void> {
     input: process.stdin,
     output: process.stdout,
   });
-  const answer = await input.question("Type yes to send: ");
+  const answer = await input.question(
+    `${t("outbox-cli.confirm", { answer: YES })} `,
+  );
   input.close();
-  if (answer.trim().toLowerCase() !== "yes") {
-    console.log("Not approved. It is still waiting.");
+  if (answer.trim().toLowerCase() !== YES) {
+    console.log(t("outbox-cli.notApproved"));
     return;
   }
   service.approve(id);
-  console.log("Approved. It goes out while lata is running with sending on.");
+  console.log(t("outbox-cli.approved"));
 }
 
 async function run([command, id, ...rest]: string[]): Promise<boolean> {

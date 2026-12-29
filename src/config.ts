@@ -9,6 +9,8 @@ export interface Config {
   /** False when the settings name another database, such as a copy. */
   isOwnChatDb: boolean;
   addressBookDir: string;
+  /** The language of what the user sees. Null for the Mac's. */
+  language: string | null;
   /** Country calling code assumed for numbers written without one. */
   defaultCountryCode: string;
   /** Phone numbers, emails, or chat_ids. Empty means every chat is allowed. */
@@ -99,6 +101,15 @@ function range(
   return [shortest, longest];
 }
 
+function languageTag(env: NodeJS.ProcessEnv): string | null {
+  if (!env.LATA_LANGUAGE) return null;
+  try {
+    return new Intl.Locale(env.LATA_LANGUAGE).toString();
+  } catch {
+    throw new Error("LATA_LANGUAGE must be a language tag such as es or pt-BR");
+  }
+}
+
 function list(value: string | undefined): string[] {
   return (value ?? "")
     .split(",")
@@ -177,6 +188,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     addressBookDir:
       env.LATA_ADDRESS_BOOK_DIR ||
       join(library, "Application Support", "AddressBook"),
+    language: languageTag(env),
     defaultCountryCode,
     allowChats: allowAllChats ? [] : allowChats,
     allowAllChats,

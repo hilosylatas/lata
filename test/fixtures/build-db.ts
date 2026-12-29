@@ -85,6 +85,8 @@ export class Fixture {
       LATA_ALLOWED_SENDERS_FILE: this.allowedSendersPath,
       LATA_ALLOWED_RECIPIENTS_FILE: this.allowedRecipientsPath,
       LATA_OUTBOX_FILE: this.outboxPath,
+      // Not the language of the Mac that runs the tests.
+      LATA_LANGUAGE: "en",
     };
   }
 

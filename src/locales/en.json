@@ -1,0 +1,52 @@
+{
+  "approval": {
+    "alsoAllows_one": "Approving this also lets AI agents send {{count}} more text without asking you.",
+    "alsoAllows_other": "Approving this also lets AI agents send {{count}} more texts without asking you."
+  },
+  "outbox-cli": {
+    "approved": "Approved. It goes out while lata is running with sending on.",
+    "confirm": "Type {{answer}} to send:",
+    "notApproved": "Not approved. It is still waiting.",
+    "textCount_one": "{{count}} text",
+    "textCount_other": "{{count}} texts"
+  },
+  "read-tools": {
+    "getConversationTitle": "Get recent history for one chat",
+    "listMessagesSinceTitle": "List new text messages"
+  },
+  "recipient": {
+    "groupLastUsed_one": "Group of {{count}}, last used {{date}}. Members:",
+    "groupLastUsed_other": "Group of {{count}}, last used {{date}}. Members:",
+    "groupName": "Name, which any member can change: \"{{title}}\"",
+    "groupNeverUsed_one": "Group of {{count}}, never used. Members:",
+    "groupNeverUsed_other": "Group of {{count}}, never used. Members:",
+    "missingGroup": "A group that no longer exists",
+    "notInContacts": "{{handle}} (not in Contacts)",
+    "person": "{{name}} ({{handle}})"
+  },
+  "send-tools": {
+    "cancelSendTitle": "Cancel a send",
+    "getSendStatusTitle": "Check on sent texts",
+    "replyTitle": "Reply to a text message",
+    "sendBatchTitle": "Send a batch of text messages",
+    "sendMessageTitle": "Send a text message"
+  },
+  "sender-tools": {
+    "allowSenderTitle": "Allow a sender"
+  },
+  "server": {
+    "addFilterTitle": "Add a saved filter",
+    "allowSender": "Allow {{sender}}, who is not in your contacts? AI agents will be able to read this sender's texts, including those already received, and reply to a message from them without asking you.",
+    "allowSenderMaybeKnown": "Allow {{sender}}? lata can't read your contacts now, so it can't tell whether they are in them. AI agents will be able to read this sender's texts, including those already received, and reply to a message from them without asking you.",
+    "listAllowedSendersTitle": "List allowed senders",
+    "listFiltersTitle": "List saved filters",
+    "removeAllowedSenderTitle": "Remove an allowed sender",
+    "removeFilterTitle": "Remove a saved filter",
+    "sendTexts_one": "Send this text from your account?",
+    "sendTexts_other": "Send these {{count}} texts from your account?"
+  },
+  "service": {
+    "deletedText": "(deleted)",
+    "previewText": "{{number}}. To: {{recipient}}"
+  }
+}

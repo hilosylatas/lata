@@ -4,6 +4,7 @@ import {
   createHmac,
   randomBytes,
 } from "node:crypto";
+import type { Texts } from "../i18n.ts";
 import type { Recipient } from "./recipient.ts";
 
 // Lets the user check a send, or a sender to allow, from a phone, without
@@ -29,6 +30,8 @@ export interface ApprovalContent {
   also_allows?: number;
   /** Lets the user allow the recipient from now on. Left out if they can't. */
   offers_allow?: true;
+  /** What lata uses. An older page ignores it. */
+  language: string;
   /** The passkey that the app must ask for. */
   credential: string;
 }
@@ -44,6 +47,8 @@ export interface SenderContent {
   sender: string;
   /** How many texts they sent the user, and to groups that the user is in. */
   texts: { direct: number; groups: number; last_at: string | null };
+  /** What lata uses. An older page ignores it. */
+  language: string;
   credential: string;
 }
 
@@ -101,9 +106,11 @@ export const approvalPush = (
   count: number,
   /** Notifications can arrive out of order. The app keeps the latest. */
   at: number,
+  language: string,
 ) => ({
   v: 2,
   at,
+  language,
   host,
   id: sealed.id,
   key: sealed.key,
@@ -111,17 +118,23 @@ export const approvalPush = (
 });
 
 /** The same for a sender. It doesn't say who, in case others see the screen. */
-export const senderPush = (host: string, sealed: Sealed, at: number) => ({
+export const senderPush = (
+  host: string,
+  sealed: Sealed,
+  at: number,
+  language: string,
+) => ({
   v: 3,
   at,
+  language,
   host,
   id: sealed.id,
   key: sealed.key,
 });
 
 /** Tells the user, before they approve, that it allows more than what they see. */
-export const alsoAllowsNote = (count: number) =>
-  `Approving this also allows ${count} more ${count === 1 ? "text" : "texts"} without asking.`;
+export const alsoAllowsNote = (count: number, { t }: Texts) =>
+  t("approval.alsoAllows", { count });
 
 /** Whether a message has such a link, which agents must not see. */
 export const hasApprovalLink = (text: string | null) =>

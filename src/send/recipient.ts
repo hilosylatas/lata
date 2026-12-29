@@ -1,3 +1,5 @@
+import type { Texts } from "../i18n.ts";
+
 // Who would get a text, for the user to check. In parts, so that whatever shows
 // it can keep each name and number apart. Next to each other in one line, names
 // in Hebrew or Arabic change the order of the numbers around them.
@@ -20,24 +22,37 @@ export type Recipient =
     }
   | { kind: "missing_group" };
 
-const formatPerson = ({ name, handle }: Person) =>
-  name ? `${name} (${handle})` : `${handle} (not in Contacts)`;
+const formatPerson = ({ name, handle }: Person, { t }: Texts) =>
+  name
+    ? t("recipient.person", { name, handle })
+    : t("recipient.notInContacts", { handle });
+
+/** Takes only a day, which would be the one before in some time zones. */
+const formatDay = (day: string, { language }: Texts) =>
+  new Intl.DateTimeFormat(language, {
+    dateStyle: "medium",
+    timeZone: "UTC",
+  }).format(new Date(day));
 
 /**
  * For places that show only plain text. Each member has a line, because the
  * order of names and numbers can only change within one.
  */
-export function formatRecipient(recipient: Recipient): string {
-  if (recipient.kind === "person") return formatPerson(recipient);
-  if (recipient.kind === "missing_group") {
-    return "A group that no longer exists";
-  }
+export function formatRecipient(recipient: Recipient, texts: Texts): string {
+  const { t } = texts;
+  if (recipient.kind === "person") return formatPerson(recipient, texts);
+  if (recipient.kind === "missing_group") return t("recipient.missingGroup");
   const { members, last_used, title } = recipient;
-  const used = last_used ? `last used ${last_used}` : "never used";
+  const count = members.length;
   return [
-    `Group of ${members.length}, ${used}. Members:`,
-    ...members.map((member) => `  - ${formatPerson(member)}`),
+    last_used
+      ? t("recipient.groupLastUsed", {
+          count,
+          date: formatDay(last_used, texts),
+        })
+      : t("recipient.groupNeverUsed", { count }),
+    ...members.map((member) => `  - ${formatPerson(member, texts)}`),
     // Last and in quotes, so that it can't pass for a member.
-    ...(title ? [`  Name, set by any member: "${title}"`] : []),
+    ...(title ? [`  ${t("recipient.groupName", { title })}`] : []),
   ].join("\n");
 }

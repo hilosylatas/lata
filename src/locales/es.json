@@ -1,0 +1,57 @@
+{
+  "approval": {
+    "alsoAllows_one": "Si apruebas esto, también autorizas a los agentes de IA a enviar {{count}} mensaje más sin preguntarte.",
+    "alsoAllows_many": "Si apruebas esto, también autorizas a los agentes de IA a enviar {{count}} de mensajes más sin preguntarte.",
+    "alsoAllows_other": "Si apruebas esto, también autorizas a los agentes de IA a enviar {{count}} mensajes más sin preguntarte."
+  },
+  "outbox-cli": {
+    "approved": "Aprobado. Se enviará cuando lata esté en marcha con el envío activado.",
+    "confirm": "Escribe {{answer}} para enviar:",
+    "notApproved": "No aprobado. Sigue en espera.",
+    "textCount_one": "{{count}} mensaje",
+    "textCount_many": "{{count}} de mensajes",
+    "textCount_other": "{{count}} mensajes"
+  },
+  "read-tools": {
+    "getConversationTitle": "Obtener los mensajes recientes de una conversación",
+    "listMessagesSinceTitle": "Mostrar los mensajes nuevos"
+  },
+  "recipient": {
+    "groupLastUsed_one": "Grupo de {{count}}, usado por última vez el {{date}}. Miembros:",
+    "groupLastUsed_many": "Grupo de {{count}}, usado por última vez el {{date}}. Miembros:",
+    "groupLastUsed_other": "Grupo de {{count}}, usado por última vez el {{date}}. Miembros:",
+    "groupName": "Nombre, que cualquier miembro puede cambiar: \"{{title}}\"",
+    "groupNeverUsed_one": "Grupo de {{count}}, nunca usado. Miembros:",
+    "groupNeverUsed_many": "Grupo de {{count}}, nunca usado. Miembros:",
+    "groupNeverUsed_other": "Grupo de {{count}}, nunca usado. Miembros:",
+    "missingGroup": "Un grupo que ya no existe",
+    "notInContacts": "{{handle}} (no está en Contactos)",
+    "person": "{{name}} ({{handle}})"
+  },
+  "send-tools": {
+    "cancelSendTitle": "Cancelar una solicitud de envío",
+    "getSendStatusTitle": "Consultar el estado de los mensajes enviados",
+    "replyTitle": "Responder a un mensaje",
+    "sendBatchTitle": "Enviar un lote de mensajes",
+    "sendMessageTitle": "Enviar un mensaje"
+  },
+  "sender-tools": {
+    "allowSenderTitle": "Autorizar a un remitente"
+  },
+  "server": {
+    "addFilterTitle": "Guardar un filtro nuevo",
+    "allowSender": "¿Autorizar a {{sender}}, que no está en tus contactos? Los agentes de IA podrán leer los mensajes de este remitente, incluidos los ya recibidos, y responder a un mensaje suyo sin preguntarte.",
+    "allowSenderMaybeKnown": "¿Autorizar a {{sender}}? lata no puede leer tus contactos ahora, así que no sabe si está en ellos. Los agentes de IA podrán leer los mensajes de este remitente, incluidos los ya recibidos, y responder a un mensaje suyo sin preguntarte.",
+    "listAllowedSendersTitle": "Mostrar los remitentes autorizados",
+    "listFiltersTitle": "Mostrar los filtros guardados",
+    "removeAllowedSenderTitle": "Quitar un remitente autorizado",
+    "removeFilterTitle": "Quitar un filtro guardado",
+    "sendTexts_one": "¿Enviar este mensaje desde tu cuenta?",
+    "sendTexts_many": "¿Enviar estos {{count}} de mensajes desde tu cuenta?",
+    "sendTexts_other": "¿Enviar estos {{count}} mensajes desde tu cuenta?"
+  },
+  "service": {
+    "deletedText": "(eliminado)",
+    "previewText": "{{number}}. Para: {{recipient}}"
+  }
+}

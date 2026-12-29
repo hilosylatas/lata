@@ -101,6 +101,7 @@ function setUp(
   ) => {
     const server = new McpServer({ name: "test", version: "0" });
     registerAllowSender(server, requests, {
+      texts: context.texts,
       respond: async (_, run) => {
         try {
           const text = JSON.stringify(await run());
@@ -194,7 +195,7 @@ test("the user allows a sender on the phone, once", async (t) => {
   assert.equal(waiting.state, "waiting_for_approval");
   assert.equal(waiting.approval_push, "sent");
   const { id, key, at, ...rest } = s.last();
-  assert.deepEqual(rest, { v: 3, host: HOST });
+  assert.deepEqual(rest, { v: 3, host: HOST, language: "en" });
   assert.ok(at > 0);
   // Asking what became of it doesn't notify the user again.
   assert.equal((await allow()).state, "waiting_for_approval");
@@ -254,6 +255,7 @@ test("shows who wrote and when, but never what", async (t) => {
   assert.deepEqual(content, {
     kind: "sender",
     sender: STRANGER,
+    language: "en",
     credential: phone.credential,
   });
   assert.equal(texts.direct, 2);

@@ -1,0 +1,47 @@
+{
+  "approval": {
+    "alsoAllows": "Two places: below the question whether to send, and in the terminal below the number of texts, with no question above it. It has to work in both. The user has reached the hourly limit of texts that agents can send without approval. Saying yes sends what is shown, and also lets agents send this many more without asking."
+  },
+  "outbox-cli": {
+    "approved": "In the terminal, after the user approved. \"Sending\" is a setting of lata that can be on or off.",
+    "confirm": "In the terminal, below the texts. The user types the word in {{answer}}, which is \"yes\" in every language, and presses Return.",
+    "notApproved": "In the terminal, after the user typed something else.",
+    "textCount": "In the terminal, below the texts that wait for approval: how many there are."
+  },
+  "read-tools": {
+    "getConversationTitle": "The name of a tool. Some apps show it when they ask whether an agent may use the tool. It reads the recent messages in one conversation.",
+    "listMessagesSinceTitle": "The name of a tool. Some apps show it when they ask whether an agent may use the tool. It reads messages that arrived since the last time."
+  },
+  "recipient": {
+    "groupLastUsed": "Who would get a text: a group chat with this many people. {{date}} is the day of its last message. A list of the members follows, one on each line.",
+    "groupName": "The last line of that list. It warns that any member can change the group's name, so it doesn't prove who is in it. Keep the straight quotes (\") around {{title}}.",
+    "groupNeverUsed": "The same as groupLastUsed, for a group without messages.",
+    "missingGroup": "Who would get a text, if the group was deleted.",
+    "notInContacts": "Who would get a text: a phone number or email that isn't in the user's Contacts app.",
+    "person": "Who would get a text: the name from the user's Contacts app, and the phone number or email."
+  },
+  "send-tools": {
+    "cancelSendTitle": "The name of a tool. Some apps show it when they ask whether an agent may use the tool. It cancels texts that haven't gone out yet, and can't take back one that was sent. So don't use Apple's name for Undo Send: “Deshacer envío” or “Cancelar envío” in Spanish, « Annuler l’envoi » in French, 撤回 in Chinese.",
+    "getSendStatusTitle": "The name of a tool. Some apps show it when they ask whether an agent may use the tool. It says whether texts were sent and delivered.",
+    "replyTitle": "The name of a tool. Some apps show it when they ask whether an agent may use the tool. It answers a text that someone sent the user.",
+    "sendBatchTitle": "The name of a tool. Some apps show it when they ask whether an agent may use the tool. It sends separate texts to several people. In Chinese: 批量发送信息.",
+    "sendMessageTitle": "The name of a tool. Some apps show it when they ask whether an agent may use the tool. It sends one text."
+  },
+  "sender-tools": {
+    "allowSenderTitle": "The name of a tool. Some apps show it when they ask whether an agent may use the tool. It lets agents read the texts of someone who isn't in the user's contacts, after the user confirms."
+  },
+  "server": {
+    "addFilterTitle": "The name of a tool. Some apps show it when they ask whether an agent may use the tool. A filter hides some messages from agents, such as sign-in codes.",
+    "allowSender": "The question before agents can read a stranger's texts. The user accepts or declines. {{sender}} is a phone number, email or short code (3 to 6 digits that companies text from). In Chinese, say 发来的信息, so that it doesn't sound like personal information.",
+    "allowSenderMaybeKnown": "The same question, when lata can't open the user's contacts and so doesn't know whether the sender is a stranger. In Chinese, say 发来的信息 here too.",
+    "listAllowedSendersTitle": "The name of a tool. Some apps show it when they ask whether an agent may use the tool. It lists the people who aren't in the user's contacts, but whose texts agents can read.",
+    "listFiltersTitle": "The name of a tool. Some apps show it when they ask whether an agent may use the tool. A filter hides some messages from agents.",
+    "removeAllowedSenderTitle": "The name of a tool. Some apps show it when they ask whether an agent may use the tool. Agents can then no longer read that person's texts.",
+    "removeFilterTitle": "The name of a tool. Some apps show it when they ask whether an agent may use the tool. A filter hides some messages from agents.",
+    "sendTexts": "The most important question: an agent wants to send texts as the user. The user accepts or declines. The texts and who gets them follow below."
+  },
+  "service": {
+    "deletedText": "In place of a text that lata has already deleted from its own records.",
+    "previewText": "Above each text that waits for approval. {{number}} counts the texts, and {{recipient}} is who would get it. The recipient can take several lines, so it must come last."
+  }
+}

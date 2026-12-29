@@ -15,6 +15,7 @@ import { decodeAttributedBody } from "../decode/attributed-body.ts";
 import { decodeReaction } from "../decode/reaction.ts";
 import { appleTimeToIso } from "../decode/timestamp.ts";
 import { type ChatFilter, isNoise } from "../filters.ts";
+import type { Texts } from "../i18n.ts";
 import type { FilterTarget, SavedFilters } from "../saved-filters.ts";
 import { hasApprovalLink } from "../send/approval.ts";
 import type { SenderCheck, Senders } from "../senders.ts";
@@ -26,6 +27,8 @@ export interface ToolContext {
   savedFilters: SavedFilters;
   senders: Senders;
   defaultCountryCode: string;
+  /** What the user sees, in their language. */
+  texts: Texts;
 }
 
 export const UNTRUSTED =

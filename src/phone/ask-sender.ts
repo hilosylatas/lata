@@ -110,6 +110,7 @@ export class SenderRequests {
     }
     const { direct, groups, last } = this.#history(sender);
     const credential = phone.credential.id;
+    const { language } = this.#context.texts;
     const started = this.#outbox.startSenderPush(
       {
         sender,
@@ -127,6 +128,7 @@ export class SenderRequests {
             groups,
             last_at: last === null ? null : appleTimeToIso(last),
           },
+          language,
           credential,
         });
         return {
@@ -143,7 +145,7 @@ export class SenderRequests {
     }
     if ("answer" in started) return started;
     const { sealed, at } = started;
-    const message = senderPush(phone.host, sealed, at);
+    const message = senderPush(phone.host, sealed, at, language);
     const push = await notify(this.#phones, this.#push, phone, message);
     this.#outbox.finishSenderPush(sealed.id, push);
     if (push === "failed" || push === "gone") {

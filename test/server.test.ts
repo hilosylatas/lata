@@ -670,12 +670,41 @@ test("the user is told what else approving allows at the hourly limit", async (t
   await send("b");
   assert.match(
     questions[0] ?? "",
-    /^Send this text from your account\? Approving this also allows 1 more text without asking\.\n\n1\. To: Ana Example /,
+    /^Send this text from your account\?\n\nApproving this also lets AI agents send 1 more text without asking you\.\n\n1\. To: Ana Example /,
   );
   await send("c");
   assert.equal(questions.length, 1);
   await send("d", "+15550100002");
   assert.match(questions[1] ?? "", /^Send this text from your account\?\n\n/);
+});
+
+test("asks in the user's language, and has tool titles in it", async (t) => {
+  for (const [LATA_LANGUAGE, title, question] of [
+    [
+      "es-MX",
+      "Enviar un mensaje",
+      /^¿Enviar este mensaje desde tu cuenta\?\n\n1\. Para: \+15550100002 \(no está en Contactos\)\n/,
+    ],
+    [
+      "fr-CA",
+      "Envoyer un message",
+      /^Envoyer ce message depuis votre compte\s\?\n\n1\. À\s: \+15550100002 \(absent de Contacts\)\n/,
+    ],
+    [
+      "zh-CN",
+      "发送信息",
+      /^要从你的账户发送这 1 条信息吗？\n\n1\. 收件人：\+15550100002（不在通讯录中）\n/,
+    ],
+  ] as const) {
+    const env = { LATA_SEND: "on", LATA_LANGUAGE };
+    const { client, call, questions } = await start(t, env, () => "decline");
+    const { tools } = await client.listTools();
+    const tool = tools.find(({ name }) => name === "send_message");
+    assert.equal(tool?.title ?? tool?.annotations?.title, title);
+    const send = { to: "+15550100002", text: "hello", request_id: "a" };
+    await call("send_message", send);
+    assert.match(questions[0] ?? "", question);
+  }
 });
 
 test("sending is off by default, and asks before texting someone new", async (t) => {

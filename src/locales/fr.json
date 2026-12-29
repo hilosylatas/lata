@@ -1,0 +1,57 @@
+{
+  "approval": {
+    "alsoAllows_one": "En approuvant, vous autorisez aussi les agents IA à envoyer {{count}} message de plus sans vous demander votre accord.",
+    "alsoAllows_many": "En approuvant, vous autorisez aussi les agents IA à envoyer {{count}} de messages de plus sans vous demander votre accord.",
+    "alsoAllows_other": "En approuvant, vous autorisez aussi les agents IA à envoyer {{count}} messages de plus sans vous demander votre accord."
+  },
+  "outbox-cli": {
+    "approved": "Approuvé. L’envoi se fera quand lata sera en marche avec l’envoi activé.",
+    "confirm": "Saisissez {{answer}} pour envoyer :",
+    "notApproved": "Non approuvé. Toujours en attente.",
+    "textCount_one": "{{count}} message",
+    "textCount_many": "{{count}} de messages",
+    "textCount_other": "{{count}} messages"
+  },
+  "read-tools": {
+    "getConversationTitle": "Obtenir les messages récents d’une conversation",
+    "listMessagesSinceTitle": "Afficher les nouveaux messages"
+  },
+  "recipient": {
+    "groupLastUsed_one": "Groupe de {{count}}, utilisé pour la dernière fois le {{date}}. Membres :",
+    "groupLastUsed_many": "Groupe de {{count}}, utilisé pour la dernière fois le {{date}}. Membres :",
+    "groupLastUsed_other": "Groupe de {{count}}, utilisé pour la dernière fois le {{date}}. Membres :",
+    "groupName": "Nom, que tout membre peut modifier : \"{{title}}\"",
+    "groupNeverUsed_one": "Groupe de {{count}}, jamais utilisé. Membres :",
+    "groupNeverUsed_many": "Groupe de {{count}}, jamais utilisé. Membres :",
+    "groupNeverUsed_other": "Groupe de {{count}}, jamais utilisé. Membres :",
+    "missingGroup": "Un groupe qui n’existe plus",
+    "notInContacts": "{{handle}} (absent de Contacts)",
+    "person": "{{name}} ({{handle}})"
+  },
+  "send-tools": {
+    "cancelSendTitle": "Annuler une demande d’envoi",
+    "getSendStatusTitle": "Vérifier l’état des messages envoyés",
+    "replyTitle": "Répondre à un message",
+    "sendBatchTitle": "Envoyer un lot de messages",
+    "sendMessageTitle": "Envoyer un message"
+  },
+  "sender-tools": {
+    "allowSenderTitle": "Autoriser un expéditeur"
+  },
+  "server": {
+    "addFilterTitle": "Enregistrer un nouveau filtre",
+    "allowSender": "Autoriser {{sender}}, qui n’est pas dans vos contacts ? Les agents IA pourront lire les messages de cet expéditeur, y compris ceux déjà reçus, et répondre à un message de sa part sans vous demander votre accord.",
+    "allowSenderMaybeKnown": "Autoriser {{sender}} ? lata ne peut pas lire vos contacts pour le moment et ne sait donc pas si cet expéditeur en fait partie. Les agents IA pourront lire les messages de cet expéditeur, y compris ceux déjà reçus, et répondre à un message de sa part sans vous demander votre accord.",
+    "listAllowedSendersTitle": "Afficher les expéditeurs autorisés",
+    "listFiltersTitle": "Afficher les filtres enregistrés",
+    "removeAllowedSenderTitle": "Retirer un expéditeur autorisé",
+    "removeFilterTitle": "Retirer un filtre enregistré",
+    "sendTexts_one": "Envoyer ce message depuis votre compte ?",
+    "sendTexts_many": "Envoyer ces {{count}} de messages depuis votre compte ?",
+    "sendTexts_other": "Envoyer ces {{count}} messages depuis votre compte ?"
+  },
+  "service": {
+    "deletedText": "(supprimé)",
+    "previewText": "{{number}}. À : {{recipient}}"
+  }
+}

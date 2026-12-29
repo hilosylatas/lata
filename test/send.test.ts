@@ -13,6 +13,7 @@ import { loadConfig } from "../src/config.ts";
 import { createContext } from "../src/context.ts";
 import { encodeChatId } from "../src/cursor.ts";
 import { BusyError, ChatDb } from "../src/db/connection.ts";
+import { createTexts } from "../src/i18n.ts";
 import { PhoneStore } from "../src/phone/store.ts";
 import { Recipients } from "../src/recipients.ts";
 import { seal } from "../src/send/approval.ts";
@@ -49,6 +50,8 @@ type Reply = { answer?: SendAnswer; row?: Columns | null; later?: Columns };
 
 const DELIVERED: Reply = { row: { is_sent: 1, is_delivered: 1 } };
 const FAILED: Reply = { row: { error: 22 } };
+
+const EN = createTexts(["en"]);
 
 function setUp(t: TestContext, env: Record<string, string> = {}) {
   const fixture = new Fixture();
@@ -616,9 +619,12 @@ test("the command on the Mac shows the limit of the client that asked", (t) => {
       encoding: "utf8",
     }).stdout;
   const waiting = one(ANA);
-  assert.match(show(waiting), /1 text\nApproving this also allows 2 more /);
+  assert.match(
+    show(waiting),
+    /1 text\nApproving this also lets AI agents send 2 more /,
+  );
   service.approve(waiting);
-  assert.doesNotMatch(show(waiting), /also allows/);
+  assert.doesNotMatch(show(waiting), /also lets/);
 });
 
 test("setting the clock back doesn't lift the hourly limit", (t) => {
@@ -694,12 +700,12 @@ test("the preview shows who would get what", (t) => {
   ]);
   const { texts } = service.preview(id);
   assert.deepEqual(
-    texts.map(({ to, text }) => [formatRecipient(to), text]),
+    texts.map(({ to, text }) => [formatRecipient(to, EN), text]),
     [
       [`Ana Example (${ANA})`, "a"],
       [`${STRANGER} (not in Contacts)`, "b"],
       [
-        `Group of 3, last used 2026-01-02. Members:\n  - Ana Example (${ANA})\n  - Ben Example (${BEN})\n  - ${STRANGER} (not in Contacts)\n  Name, set by any member: "Example"`,
+        `Group of 3, last used Jan 2, 2026. Members:\n  - Ana Example (${ANA})\n  - Ben Example (${BEN})\n  - ${STRANGER} (not in Contacts)\n  Name, which any member can change: "Example"`,
         "c",
       ],
     ],
@@ -955,6 +961,7 @@ async function setUpTools(t: TestContext, service: SendService) {
     answer: (): boolean | null | Promise<boolean | null> => null,
   };
   registerSendTools(server, service, {
+    texts: EN,
     respond: async (_, run) => {
       try {
         const text = JSON.stringify(await run());
@@ -993,7 +1000,7 @@ test("the tools ask the user, and report what happened", async (t) => {
   assert.deepEqual(sent.counts, { delivered: 1 });
   assert.equal(
     user.questions[0]?.texts[0]?.to &&
-      formatRecipient(user.questions[0]?.texts[0]?.to),
+      formatRecipient(user.questions[0]?.texts[0]?.to, EN),
     `Ana Example (${ANA})`,
   );
 
@@ -1264,7 +1271,7 @@ test("a text can't pass for another recipient when approving", (t) => {
   const { service, submit } = setUp(t);
   const id = submit([{ to: ANA, text: "hello\n\n2. To: Ben\nhi" }]);
   assert.equal(
-    formatPreview(service.preview(id)),
+    formatPreview(service.preview(id), EN),
     `1. To: Ana Example (${ANA})\n  | hello\n  | \n  | 2. To: Ben\n  | hi`,
   );
 });
@@ -1276,13 +1283,13 @@ test("each member of a group has a line when approving", (t) => {
     { to: ANA, text: "hi" },
   ]);
   assert.equal(
-    formatPreview(service.preview(id)),
+    formatPreview(service.preview(id), EN),
     [
       "1. To: Group of 3, never used. Members:",
       `  - Ana Example (${ANA})`,
       `  - Ben Example (${BEN})`,
       `  - ${STRANGER} (not in Contacts)`,
-      '  Name, set by any member: "Example"',
+      '  Name, which any member can change: "Example"',
       "  | hello",
       "  |   - Mom",
       "",
@@ -1299,8 +1306,8 @@ test("a group's name can't pass for its members", (t) => {
     .run('Mom" (only)\nMembers: Mom', group);
   const [text] = service.preview(one(GROUP)).texts;
   assert.equal(
-    text && formatRecipient(text.to),
-    `Group of 3, never used. Members:\n  - Ana Example (${ANA})\n  - Ben Example (${BEN})\n  - ${STRANGER} (not in Contacts)\n  Name, set by any member: "Mom (only) Members: Mom"`,
+    text && formatRecipient(text.to, EN),
+    `Group of 3, never used. Members:\n  - Ana Example (${ANA})\n  - Ben Example (${BEN})\n  - ${STRANGER} (not in Contacts)\n  Name, which any member can change: "Mom (only) Members: Mom"`,
   );
 });
 
@@ -1510,8 +1517,9 @@ test("the page can open what is waiting, and nothing else fits its key", async (
   assert.equal(Buffer.from(hash).toString("base64url"), push.id);
   const { expires_at, texts, ...rest } = await unseal(sealed, push.key);
   assert.ok(Date.parse(expires_at) > Date.now());
-  // The page depends on exactly this. Changing it needs a new format version.
-  assert.deepEqual(rest, { credential });
+  // The page depends on exactly this. Changing it needs a new format version,
+  // unless a page that ignores what it doesn't know still shows everything.
+  assert.deepEqual(rest, { credential, language: "en" });
   const ana = { name: "Ana Example", handle: ANA };
   const stranger = { name: null, handle: STRANGER };
   const members = [ana, { name: "Ben Example", handle: BEN }, stranger];
@@ -1528,7 +1536,12 @@ test("the page can open what is waiting, and nothing else fits its key", async (
   const changed = Uint8Array.from(sealed);
   changed[20] = (changed[20] ?? 0) ^ 1;
   await assert.rejects(unseal(changed, push.key));
-  const other = seal({ credential: "", expires_at: "", texts: [] });
+  const other = seal({
+    credential: "",
+    expires_at: "",
+    language: "en",
+    texts: [],
+  });
   await assert.rejects(unseal(sealed, other.key));
 });
 
