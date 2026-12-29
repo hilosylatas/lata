@@ -24,7 +24,7 @@ In every language, keep straight quotes (`"`) around a group's name. Any member 
 
 | English | What it means here | `zh-Hans` | `es` | `fr` |
 | --- | --- | --- | --- | --- |
-| approve | Say yes to one request. It covers only what is shown, unless the page says otherwise. | 批准 | aprobar | approuver |
+| approve | Say yes to one request. It covers only what is shown, unless the page says otherwise. Connecting an agent has a lasting effect, so the page must say so. | 批准 | aprobar | approuver |
 | allow | Let agents do something without asking. Usually from now on, such as read a sender's texts, but it can have a limit: “lets AI agents send 10 more texts”. | 允许 | autorizar | autoriser |
 | decline, don't allow | Say no to a question. | 拒绝、不允许 | rechazar, no autorizar | refuser, ne pas autoriser |
 | cancel | Stop a request, so that its texts aren't sent. Not the same as closing a window. | 取消发送 | cancelar la solicitud | annuler la demande |
@@ -54,14 +54,15 @@ Never use Apple's name for Undo Send, because lata can't take back a text that w
 | account | What the user's texts are sent from: their own number or email. | 账户 | cuenta | compte |
 | filter | A rule that hides some messages from agents. The Chinese is clearer for a rule than Apple's 过滤器, so it is an exception. | 过滤规则 | filtro | filtre |
 | remove | Take away an allowed sender or a filter. It deletes no texts. | 移除 | quitar | retirer |
-| expire | A request can no longer be answered, because its time is up. | 过期 | caducar | expirer |
+| expire | A request, page or link no longer works, because its time is up. | 过期 | caducar | expirer |
 | paused | Sending has stopped for now, and can go on later. | 已暂停 | en pausa | en pause |
-| pair | Connect a phone to lata, so that it can approve. | 配对 | enlazar | jumeler |
+| connect, connection | Set up an agent or a phone to work with lata. They get opposite powers: an agent can read texts, and send them if the user turned that on, while a phone can approve requests. Always make clear which one is meant. For the internet, say so: 网络连接, conexión a internet, connexion à Internet. | 连接 | conectar, conexión | connecter, connexion |
+| pair | What the apps say today for connecting a phone, so that it can approve. “Connect” will replace it ([#30](https://github.com/hilosylatas/lata/issues/30)). | 配对 | enlazar | jumeler |
 | QR code | The square code on the Mac's screen, which a phone scans to pair. | 二维码 | código QR | code QR |
 | tap | Touch something on a phone's screen. | 轻点 | tocar | toucher |
-| checkbox | A box to check on the approval page. | 复选框 | casilla | case |
+| checkbox | A box to check on a page. | 复选框 | casilla | case |
 | check, uncheck | Turn a checkbox on or off. Not the same as checking whether something is right. The Chinese and Spanish are clearer for a box than Apple's 选择 and seleccionar, which mean select, so they are exceptions. | 勾选、取消勾选 | marcar, desmarcar | cocher, décocher |
-| link | An address that opens the approval page. In Spanish it looks like enlazar (pair), so use it only as a noun, and say which link it is. | 链接 | enlace | lien |
+| link | An address that opens a page, such as to approve a text or add a passkey. In Spanish it looks like enlazar (pair), so use it only as a noun, and say which link it is. | 链接 | enlace | lien |
 
 ## Names of apps and technology
 
