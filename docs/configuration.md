@@ -9,7 +9,7 @@
 | `LATA_ALLOW_CHATS` | Comma-separated chats to include, or `all`. If unset, all are included, except that the scheduled export then exports nothing and remote access doesn't start. |
 | `LATA_DENY_CHATS` | Comma-separated chats to hide. Wins over the allow list. |
 | `LATA_DEFAULT_COUNTRY_CODE` | Calling code for numbers saved without one. Default `1`. Start a number that includes its calling code with `+`, because without it some are misread. |
-| `LATA_LANGUAGE` | The language of the questions, previews and tool titles that you see, as a tag: English (`en`), Spanish (`es`), French (`fr`) or Simplified Chinese (`zh-Hans`). Default is the first of your Mac's languages that `lata` has, or else English. Set it for each client that launches `lata`, in `hilo`'s LaunchAgent, and for the commands below. A change takes effect when `lata` starts again. |
+| `LATA_LANGUAGE` | The language of the questions, previews, tool titles and `hilo` sign-in pages that you see, as a tag: English (`en`), Spanish (`es`), French (`fr`) or Simplified Chinese (`zh-Hans`). Default is the first of your Mac's languages that `lata` has, or else English. Set it for each client that launches `lata`, in `hilo`'s LaunchAgent, and for the commands below. A change takes effect when `lata` starts again. |
 | `LATA_UNKNOWN_SENDERS` | `withhold` (default) or `show`. |
 | `LATA_ALLOWED_SENDERS_FILE` | Where allowed senders are kept. Default `~/Library/Application Support/lata/allowed-senders.json`. If you change it, do so for every client that launches `lata`, for `hilo`, and for the `senders` command. What you allow on your phone is saved in `hilo`'s. |
 | `LATA_FILTERS_FILE` | Where saved filters are kept. Default `~/Library/Application Support/lata/filters.json`. |

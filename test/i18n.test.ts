@@ -87,6 +87,24 @@ test("follows the glossary's punctuation", () => {
   }
 });
 
+test("uses no wording that the glossary rules out", () => {
+  // Apple's names for Undo Send, and its word for a filter in Chinese.
+  const never: Record<string, RegExp> = {
+    es: /deshacer envío|cancelar envío/i,
+    fr: /annuler l[’']envoi/i,
+    "zh-Hans": /撤回|过滤器/,
+  };
+  // A button has to name what it cancels.
+  const bareCancel = /^(cancelar|annuler|取消)$/i;
+  for (const [language, pattern] of Object.entries(never)) {
+    for (const [key, text] of flatten(read(language))) {
+      const where = `${language}: ${key}`;
+      assert.doesNotMatch(text, pattern, where);
+      assert.doesNotMatch(text.trim(), bareCancel, where);
+    }
+  }
+});
+
 test("each file uses only its own texts, and all of them", () => {
   const used = globSync("src/**/*.ts").flatMap((path) => {
     const calls = readFileSync(path, "utf8").matchAll(/\bt\(\s*"([^"]+)"/g);
@@ -165,8 +183,14 @@ test("lists a translation for someone to check", () => {
   for (const language of languages) {
     const { status, stdout } = run(language);
     assert.equal(status, 0);
-    const rows = stdout.trim().split("\n").length - 2;
+    const [terms = "", texts = ""] = stdout.split("## Texts\n");
+    const rows = texts.trim().split("\n").length - 2;
     assert.equal(rows, flatten(read(language)).length, language);
+    // One from each of the glossary's tables. It has no column for English.
+    for (const term of ["approve", "connect, connection", "passkey"]) {
+      const isListed = terms.includes(`\n| ${term} | `);
+      assert.equal(isListed, language !== "en", `${language}: ${term}`);
+    }
     assert.doesNotMatch(stdout, /Missing/, language);
   }
   assert.equal(run("../en").status, 2);
