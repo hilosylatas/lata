@@ -57,6 +57,11 @@ Never use Apple's name for Undo Send, because lata can't take back a text that w
 | expire | A request can no longer be answered, because its time is up. | 过期 | caducar | expirer |
 | paused | Sending has stopped for now, and can go on later. | 已暂停 | en pausa | en pause |
 | pair | Connect a phone to lata, so that it can approve. | 配对 | enlazar | jumeler |
+| QR code | The square code on the Mac's screen, which a phone scans to pair. | 二维码 | código QR | code QR |
+| tap | Touch something on a phone's screen. | 轻点 | tocar | toucher |
+| checkbox | A box to check on the approval page. | 复选框 | casilla | case |
+| check, uncheck | Turn a checkbox on or off. Not the same as checking whether something is right. The Chinese and Spanish are clearer for a box than Apple's 选择 and seleccionar, which mean select, so they are exceptions. | 勾选、取消勾选 | marcar, desmarcar | cocher, décocher |
+| link | An address that opens the approval page. In Spanish it looks like enlazar (pair), so use it only as a noun, and say which link it is. | 链接 | enlace | lien |
 
 ## Names of apps and technology
 
@@ -71,6 +76,9 @@ Some of these are translated in one language and not in another, so look each on
 | turn on notifications | 打开通知 | activar las notificaciones | activer les notifications |
 | passkey | 通行密钥 | llave de acceso | clé d’accès |
 | Home Screen | 主屏幕 | pantalla de inicio | écran d’accueil |
+| Add to Home Screen (in the Share menu) | 添加到主屏幕 | “Añadir a pantalla de inicio” o “Agregar a Inicio” (always both, because Apple's wording depends on the region) | Sur l’écran d’accueil |
+| Share (the button) | 共享 | Compartir | Partager |
+| copy, paste | 拷贝、粘贴 | copiar, pegar | copier, coller |
 | Face ID | 面容 ID | Face ID | Face ID |
 | Touch ID | 触控 ID | Touch ID | Touch ID |
 | iMessage | iMessage | iMessage | iMessage |
