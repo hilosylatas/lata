@@ -25,7 +25,7 @@ Standing rules for any coding agent working in this repo. Read `docs/design.md` 
 
 ## Conventions
 
-- Small, focused modules: `db/` (connection, queries), `decode/` (attributedBody, timestamps), `contacts/`, `tools/` (MCP tool handlers), `send/` (approval rules, outbox, sending and verifying), `phone/` (pairing, notifications, checking the user's answers), `server.ts` (local clients), `remote.ts` (requests from the internet, through hilo).
+- Small, focused modules: `db/` (connection, queries), `decode/` (attributedBody, timestamps), `contacts/`, `tools/` (MCP tool handlers), `send/` (approval rules, outbox, sending and verifying), `phone/` (connecting a phone, notifications, checking the user's answers), `server.ts` (local clients), `remote.ts` (requests from the internet, through hilo).
 - Apple timestamps are nanoseconds since 2001-01-01 UTC. Convert at the boundary and return ISO 8601 strings.
 - Cursors are opaque strings to clients (base64 of the last `message.ROWID` is fine). Don't leak internal schema in tool outputs.
 - What the user reads is in `src/locales/`, as whole sentences with `{{placeholders}}`. A key is the file that uses it, then a name: `t("recipient.missingGroup")` in `recipient.ts`. Give each a note in `notes.json`, follow `docs/glossary.md`, and add a language to `i18n.ts` only once a fluent speaker has checked it. Text for agents and logs stays in English, in the code.

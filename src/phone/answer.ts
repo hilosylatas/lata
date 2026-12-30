@@ -7,10 +7,10 @@ import type { Outbox } from "../send/outbox.ts";
 import { countProgress, type Progress } from "../send/progress.ts";
 import { currentStates } from "../send/verify.ts";
 import type { Senders } from "../senders.ts";
-import { pairingResultKey, readPairing } from "./pairing.ts";
+import { disconnectKey, pairingResultKey, readPairing } from "./pairing.ts";
 import { allowChallenge, isApprovedBy } from "./passkey.ts";
 import type { StoppedSends } from "./stopped.ts";
-import type { PhoneStore } from "./store.ts";
+import type { Phone, PhoneStore } from "./store.ts";
 
 // Answers from the phone come through hilo's front end, which isn't trusted. It
 // can lose one, but nothing here lets it make one. A result that says something
@@ -105,6 +105,26 @@ function takePairing(
 }
 
 /**
+ * The phone removes itself, which takes no passkey because it only takes power
+ * away. It works like cancelling a batch, and has the same result, because hilo
+ * passes on only those.
+ */
+function takeDisconnect(
+  phones: PhoneStore,
+  phone: Phone,
+  proof: string,
+): AnswerResult {
+  const key = disconnectKey(phone);
+  if (!isSame(proof, prove(key, "cancel"))) return { result: "refused" };
+  if (!phones.disconnect(phone.id)) return { result: "gone" };
+  return {
+    result: "cancelled",
+    count: 1,
+    proof: prove(prove(key, "result"), "cancelled 1"),
+  };
+}
+
+/**
  * About a sender that an agent asked to allow. The same results as for a batch,
  * because hilo passes on only those.
  */
@@ -170,16 +190,27 @@ export function tellProgress(
   };
 }
 
-/** `id` is that of an encrypted batch or sender, or of a pairing. */
+/**
+ * `id` is that of an encrypted batch or sender, or of a pairing, which is also
+ * that of the phone it connected.
+ */
 export function takeAnswer(
   sources: Pick<Sources, "outbox" | "phones" | "senders" | "recipients">,
   id: string,
   text: string,
+  /** The result alone looks like a request that was cancelled. */
+  onDisconnect: () => void = () => {},
 ): AnswerResult {
   const { outbox, phones, recipients } = sources;
   const answer = parse(schema, text);
   if (!answer) return { result: "refused" };
   if (answer.action === "pair") return takePairing(phones, id, answer.sealed);
+  const connected = phones.paired();
+  if (answer.action === "cancel" && connected?.id === id) {
+    const result = takeDisconnect(phones, connected, answer.proof);
+    if (result.result === "cancelled") onDisconnect();
+    return result;
+  }
   const batch = outbox.pushed(id);
   if (!batch) return takeSenderAnswer(sources, id, answer);
   // A phone that was removed or replaced can't even cancel.

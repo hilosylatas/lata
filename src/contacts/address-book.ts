@@ -21,6 +21,23 @@ const HANDLES_SQL = `
   WHERE h.value IS NOT NULL
   ORDER BY r.Z_PK`;
 
+/**
+ * The user's own card, which Contacts calls My Card. Apple doesn't document the
+ * column (checked on macOS 27.3), so nothing else may depend on this.
+ */
+const OWN_CARD_SQL = `
+  SELECT r.Z_PK AS owner, h.value AS handle, r.ZFIRSTNAME AS first,
+         r.ZLASTNAME AS last, r.ZNICKNAME AS nickname,
+         r.ZORGANIZATION AS organization
+  FROM ZABCDRECORD r
+  LEFT JOIN (
+    SELECT ZOWNER AS owner, ZFULLNUMBER AS value FROM ZABCDPHONENUMBER
+    UNION ALL
+    SELECT ZOWNER, ZADDRESS FROM ZABCDEMAILADDRESS
+  ) h ON h.owner = r.Z_PK
+  WHERE r.ZCONTAINERWHERECONTACTISME IS NOT NULL
+  ORDER BY r.Z_PK`;
+
 /** Only a file that is certainly absent counts as missing. */
 function mayExist(path: string): boolean {
   try {
@@ -36,12 +53,26 @@ type HandleRow = Record<
   string | null
 > & { owner: number };
 
-function displayName(row: HandleRow): string | null {
-  const fullName = [row.first, row.last]
+const fullName = ({ first, last }: HandleRow) =>
+  [first, last]
     .map((part) => part?.trim())
     .filter(Boolean)
     .join(" ");
-  return fullName || row.nickname?.trim() || row.organization?.trim() || null;
+
+function displayName(row: HandleRow): string | null {
+  return (
+    fullName(row) || row.nickname?.trim() || row.organization?.trim() || null
+  );
+}
+
+/** The user, as their own card in Contacts describes them. */
+export interface OwnCard {
+  name: string | null;
+  /**
+   * Phone numbers and emails as they are on the card. Adding a calling code to a
+   * number could make it someone else's.
+   */
+  addresses: string[];
 }
 
 /** Resolves phone numbers and emails to names from the local Contacts data. */
@@ -97,6 +128,40 @@ export class AddressBook {
     if (!this.#available) this.#load();
     this.#refresh();
     return this.#available;
+  }
+
+  /**
+   * Null if no card says who the user is. Each account can have one, and some
+   * are empty, so they count as one. Throws if any account can't be read,
+   * because its card may be the one that says the most.
+   */
+  ownCard(): OwnCard | null {
+    const paths = this.#databasePaths();
+    if (paths === null) throw new Error("Could not list Contacts databases");
+    const rows = paths.flatMap((path) => this.#ownRows(path));
+    // A company on one card mustn't win over the user's name on another.
+    const named = rows.find(fullName) ?? rows.find(displayName);
+    const name = named ? displayName(named) : null;
+    /** By their normalized form, so that each is there only once. */
+    const addresses = new Map<string, string>();
+    for (const { handle } of rows) {
+      const address = handle?.trim();
+      if (!address) continue;
+      const key = normalizeHandle(address, this.#countryCode);
+      if (!addresses.has(key)) addresses.set(key, address);
+    }
+    return name || addresses.size > 0
+      ? { name, addresses: [...addresses.values()] }
+      : null;
+  }
+
+  #ownRows(path: string): HandleRow[] {
+    const db = new DatabaseSync(path, { readOnly: true, timeout: 1000 });
+    try {
+      return db.prepare(OWN_CARD_SQL).all() as unknown as HandleRow[];
+    } finally {
+      db.close();
+    }
   }
 
   #refresh(): void {

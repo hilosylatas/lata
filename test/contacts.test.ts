@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { AddressBook } from "../src/contacts/address-book.ts";
 import {
@@ -8,6 +9,7 @@ import {
   normalizeEntry,
   normalizeHandle,
 } from "../src/contacts/normalize.ts";
+import { readAccount } from "../src/phone/account.ts";
 import { Fixture } from "./fixtures/build-db.ts";
 
 test("normalizes phone numbers, emails and sender names", () => {
@@ -193,4 +195,96 @@ test("an account that becomes unreadable keeps its earlier contacts", (t) => {
   const restarted = new AddressBook(fixture.addressBookDir, "1");
   assert.ok(!restarted.isAvailable());
   assert.equal(restarted.nameFor("+15550100001"), "Ana");
+});
+
+test("knows whose account it is from their own card", (t) => {
+  const fixture = new Fixture();
+  t.after(() => fixture.cleanup());
+  const read = () => readAccount(new AddressBook(fixture.addressBookDir, "1"));
+  assert.equal(read(), "missing");
+  // Contacts can mark an empty card too.
+  fixture.contacts("a", [{ isUser: true }]);
+  assert.equal(read(), "missing");
+  fixture.contacts("b", [
+    { first: "Ana", last: "Example", phones: ["555-010-0001"] },
+    {
+      first: "Sam",
+      last: "Example",
+      phones: ["(555) 010-0009", "+1 555 010 0009", " "],
+      emails: ["Sam@Example.com"],
+      isUser: true,
+    },
+  ]);
+  const sam = {
+    name: "Sam Example",
+    addresses: ["(555) 010-0009", "Sam@Example.com"],
+  };
+  assert.deepEqual(read(), sam);
+  // What is left may be less than the phone already has.
+  const damaged = join(
+    fixture.addressBookDir,
+    "Sources/a/AddressBook-v22.abcddb",
+  );
+  writeFileSync(damaged, "not a database ".repeat(100));
+  assert.equal(read(), "unreadable");
+});
+
+test("the user's name wins over a company or nickname on another card", (t) => {
+  const fixture = new Fixture();
+  t.after(() => fixture.cleanup());
+  const name = () => {
+    const account = readAccount(new AddressBook(fixture.addressBookDir, "1"));
+    return typeof account === "string" ? account : account.name;
+  };
+  fixture.contacts("a", [{ organization: "Acme", isUser: true }]);
+  assert.equal(name(), "Acme");
+  fixture.contacts("b", [{ first: "Sam", last: "Example", isUser: true }]);
+  assert.equal(name(), "Sam Example");
+});
+
+test("a card without a name, or with too much, still fits", (t) => {
+  const fixture = new Fixture();
+  t.after(() => fixture.cleanup());
+  const read = () => readAccount(new AddressBook(fixture.addressBookDir, "1"));
+  fixture.contacts("a", [{ emails: ["sam@example.com"], isUser: true }]);
+  assert.deepEqual(read(), { name: null, addresses: ["sam@example.com"] });
+  const emails = Array.from(
+    { length: 40 },
+    (_, index) => `${index}${"a".repeat(60)}@${"b".repeat(175)}.example.com`,
+  );
+  const phones = ["名".repeat(200)];
+  fixture.contacts("b", [
+    { first: "名".repeat(5000), phones, emails, isUser: true },
+  ]);
+  const account = read();
+  assert.ok(typeof account !== "string" && account.addresses.length === 10);
+  // What is left of 4 KB after encryption, and the rest of the message.
+  assert.ok(Buffer.byteLength(JSON.stringify(read())) < 3400);
+});
+
+test("shows the user's number as it is on the card, whatever the country", (t) => {
+  const fixture = new Fixture();
+  t.after(() => fixture.cleanup());
+  const phones = ["07700 900123"];
+  fixture.contacts("a", [{ first: "Sam", phones, isUser: true }]);
+  // The terminal often doesn't have the country code of the MCP client.
+  for (const code of ["1", "44"]) {
+    const contacts = new AddressBook(fixture.addressBookDir, code);
+    assert.deepEqual(readAccount(contacts), { name: "Sam", addresses: phones });
+  }
+});
+
+test("names still work if macOS stops marking the user's card", (t) => {
+  const fixture = new Fixture();
+  t.after(() => fixture.cleanup());
+  fixture.contacts("a", [
+    { first: "Ana", phones: ["+15550100001"], isUser: true },
+  ]);
+  const path = join(fixture.addressBookDir, "Sources/a/AddressBook-v22.abcddb");
+  const db = new DatabaseSync(path);
+  db.exec("ALTER TABLE ZABCDRECORD DROP COLUMN ZCONTAINERWHERECONTACTISME");
+  db.close();
+  const contacts = new AddressBook(fixture.addressBookDir, "1");
+  assert.equal(readAccount(contacts), "unreadable");
+  assert.equal(contacts.nameFor("+15550100001"), "Ana");
 });

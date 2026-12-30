@@ -13,13 +13,17 @@ import { loadConfig } from "../src/config.ts";
 import { encodeChatId, encodeCursor } from "../src/cursor.ts";
 import { hasMessageSince } from "../src/db/queries.ts";
 import { msToAppleTime } from "../src/decode/timestamp.ts";
-import { newPairing, pairingLink } from "../src/phone/pairing.ts";
+import {
+  disconnectKey,
+  newPairing,
+  pairingLink,
+} from "../src/phone/pairing.ts";
 import { PhoneStore } from "../src/phone/store.ts";
 import { seal } from "../src/send/approval.ts";
 import { Outbox } from "../src/send/outbox.ts";
 import type { ConversationResult } from "../src/tools/get-conversation.ts";
 import type { ListMessagesResult } from "../src/tools/list-messages-since.ts";
-import { pairedPhone } from "./fake-phone.ts";
+import { cancel, pairedPhone } from "./fake-phone.ts";
 import { Fixture } from "./fixtures/build-db.ts";
 
 // These tests run the real remote server against a synthetic database.
@@ -377,6 +381,30 @@ test("hands out only encrypted approvals, by exact id, and never as a tool", asy
   assert.doesNotMatch(log(), /MARKER/);
 });
 
+test("the log says that the phone disconnected itself, but hilo doesn't hear it", async (t) => {
+  const { fixture, client, list, log } = await start(t);
+  const phones = new PhoneStore(loadConfig(fixture.env).phonePath);
+  pairedPhone(phones);
+  const phone = phones.paired();
+  assert.ok(phone);
+  const answer = (text: string) =>
+    client.request(
+      { method: "approval/answer", params: { id: phone.id, answer: text } },
+      z.looseObject({ result: z.string() }),
+    );
+  const key = disconnectKey(phone);
+  // The usual line was just written, and there is only one a minute.
+  assert.equal((await answer(cancel(phone.secret))).result, "refused");
+  const reply = await answer(cancel(key));
+  assert.deepEqual(Object.keys(reply).sort(), ["count", "proof", "result"]);
+  assert.equal(reply.result, "cancelled");
+  assert.equal((await answer(cancel(key))).result, "gone");
+  await list();
+  assert.equal(log().match(/the phone disconnected itself/g)?.length, 1);
+  assert.doesNotMatch(log(), /cancelled/);
+  for (const secret of [phone.id, key]) assert.ok(!log().includes(secret));
+});
+
 test("limits lookups of approvals, without using up the agents' calls", async (t) => {
   const { fixture, client, list, log } = await start(t, {
     LATA_REMOTE_CALLS_PER_HOUR: "1",
@@ -567,7 +595,7 @@ test("never allows a sender by itself, or logs who it is", async (t) => {
   fixture.message({ text: "MARKER", ...stranger });
   const { isError, text } = await raw("allow_sender", { sender: STRANGER });
   assert.ok(isError);
-  assert.match(text, /no phone is paired.*npm run senders/);
+  assert.match(text, /no phone is connected.*npm run senders/);
   assert.deepEqual((await history({ chat: chatId(STRANGER) })).messages, []);
   assert.match(log(), /allow_sender: refused/);
   assert.doesNotMatch(log(), /MARKER|5550100/);

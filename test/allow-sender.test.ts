@@ -602,7 +602,7 @@ test("an expired request, or a removed phone, allows nobody", async (t) => {
   await allow();
   const { id, key } = s.last();
   s.phones.remove();
-  assert.match(await refusal(), /no phone is paired/);
+  assert.match(await refusal(), /no phone is connected/);
   assert.deepEqual(s.answer(id, phone.approve(id)), { result: "gone" });
   assert.deepEqual(s.answer(id, cancel(key)), { result: "gone" });
   // A new phone is asked again, and the old one still can't answer.

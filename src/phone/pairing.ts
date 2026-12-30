@@ -11,6 +11,9 @@ import type { PendingPhone, Phone, PushKeys } from "./store.ts";
 
 // A new phone proves itself with a secret that it can only get from the QR code
 // on the Mac. hilo carries its answer, but can't read it or make one up.
+//
+// The user reads "connect". The code says "pair", because the link, the answer
+// and the keys do, and the app and hilo have to agree on those.
 
 const VALID_MS = 15 * 60 * 1000;
 const IV_BYTES = 12;
@@ -75,6 +78,13 @@ export function newPairing(
 /** Signs what lata tells a new phone, which can't trust hilo to say it. */
 export const pairingResultKey = ({ secret }: Pick<PendingPhone, "secret">) =>
   derive(secret, "result").toString("base64url");
+
+/**
+ * Lets the phone disconnect itself, and nothing else. It gets this in the test
+ * notification, so that a phone that is already connected has it too.
+ */
+export const disconnectKey = ({ secret }: Pick<Phone, "secret">) =>
+  derive(secret, "disconnect").toString("base64url");
 
 /** What the QR code says. Browsers don't send the part after the "#". */
 export const pairingLink = ({ page, host, secret, push_keys }: PendingPhone) =>

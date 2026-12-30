@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   createDecipheriv,
   createPublicKey,
   generateKeyPairSync,
   verify,
 } from "node:crypto";
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -18,8 +19,13 @@ import { loadConfig } from "../src/config.ts";
 import { createContext } from "../src/context.ts";
 import type { ChatDb } from "../src/db/connection.ts";
 import { createTexts } from "../src/i18n.ts";
+import { testMessage } from "../src/phone/account.ts";
 import { takeAnswer, tellProgress } from "../src/phone/answer.ts";
-import { newPairing, pairingLink } from "../src/phone/pairing.ts";
+import {
+  disconnectKey,
+  newPairing,
+  pairingLink,
+} from "../src/phone/pairing.ts";
 import {
   authorization,
   encryptPush,
@@ -270,6 +276,43 @@ test("pairs the phone that has the code, once, and in time", (t) => {
   });
   // The first phone still works, because nothing took its place.
   assert.equal(phones.paired()?.credential.id, credential);
+});
+
+test("a phone can disconnect itself, and only itself", async (t) => {
+  const { phones, answer, service, ask } = setUp(t);
+  const phone = pairedPhone(phones);
+  const first = phones.paired();
+  assert.ok(first);
+  const { id } = first;
+  const key = disconnectKey(first);
+  const { id: waiting, push } = await ask();
+  // hilo knows the ID, and the keys of a batch do nothing here.
+  assert.notEqual(key, first.secret);
+  for (const bad of [cancel(push.key), cancel(first.secret)]) {
+    assert.deepEqual(answer(id, bad), { result: "refused" });
+  }
+  assert.deepEqual(answer(id, phone.approve(id)), { result: "gone" });
+  assert.deepEqual(answer(push.id, cancel(key)), { result: "refused" });
+  assert.equal(phones.paired()?.id, id);
+
+  // The user is already connecting another one.
+  const pending = newPairing({ page: PAGE, host: HOST });
+  phones.expect(pending);
+  assert.deepEqual(answer(id, cancel(key)), {
+    result: "cancelled",
+    count: 1,
+    proof: batchProof(key, "cancelled 1"),
+  });
+  assert.equal(phones.paired(), null);
+  assert.equal(phones.pending()?.id, pending.id);
+  assert.equal(service.canAskOnPhone(), false);
+  assert.equal(service.status(waiting).state, "waiting_for_approval");
+  assert.deepEqual(answer(push.id, phone.approve(push.id)), { result: "gone" });
+
+  // The reply was lost, and the phone tries again after another connected.
+  pairedPhone(phones);
+  assert.deepEqual(answer(id, cancel(key)), { result: "gone" });
+  assert.ok(phones.paired());
 });
 
 test("the user approves on a paired phone, once", async (t) => {
@@ -818,7 +861,7 @@ test("tells the agent what the user can do", async (t) => {
   };
   const gone = await send();
   assert.equal(gone.approval_push, "phone_gone");
-  assert.match(gone.help, /phone -- pair/);
+  assert.match(gone.help, /phone -- connect/);
   const sent = await send();
   assert.equal(sent.approval_push, "sent");
   assert.match(sent.help, /sent a notification.*outbox -- approve/);
@@ -977,4 +1020,75 @@ test("a slow notification doesn't hold up the answer to the agent", async (t) =>
   push.resolve("sent");
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(service.status(status.send_id).approval_push, "sent");
+});
+
+test("a test leaves out an account that lata can't read", (t) => {
+  const { phones } = setUp(t);
+  pairedPhone(phones);
+  const phone = phones.paired();
+  assert.ok(phone);
+  const account = { name: "Sam", addresses: [] };
+  const message = testMessage(phone, "en", account, 1000);
+  assert.deepEqual(message.account, account);
+  assert.equal(message.at, 1000);
+  assert.ok(!("account" in testMessage(phone, "en", "unreadable", 1)));
+  // The user no longer has a card, so the phone has to forget it.
+  assert.equal(testMessage(phone, "en", "missing", 1).account, null);
+});
+
+test("tests go forward in time, whatever the clock or the phone does", (t) => {
+  const { phones, config } = setUp(t);
+  pairedPhone(phones);
+  assert.equal(phones.nextTest(5000), 5000);
+  // The clock was fast, and then set right.
+  assert.equal(phones.nextTest(1000), 5001);
+  phones.disconnect(phones.paired()?.id ?? "");
+  pairedPhone(phones);
+  assert.equal(phones.nextTest(1000), 5002);
+  phones.remove();
+  pairedPhone(phones);
+  // Also for a process that has just started.
+  assert.equal(new PhoneStore(config.phonePath).nextTest(1000), 5003);
+  assert.equal(phones.nextTest(9000), 9000);
+  assert.ok(phones.paired());
+});
+
+test("connects with either name of the command, but only in a terminal", (t) => {
+  const { fixture } = setUp(t);
+  const path = join(fixture.dir, "phone.json");
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, ["src/phone-cli.ts", ...args], {
+      env: { ...process.env, ...fixture.env, LATA_PHONE_FILE: path },
+      encoding: "utf8",
+    });
+  for (const command of ["connect", "pair"]) {
+    const { status, stderr } = run(command, HOST);
+    assert.equal(status, 1);
+    assert.match(stderr, /Run this yourself, in a terminal/);
+  }
+  const { status, stderr } = run("link", HOST);
+  assert.equal(status, 2);
+  assert.match(stderr, /phone -- connect/);
+  assert.match(run("status").stderr, /No phone is connected/);
+
+  // It never leaves the Mac, because this isn't Apple's address.
+  pairedPhone(new PhoneStore(path));
+  const saved = readFileSync(path, "utf8");
+  const elsewhere = saved.replace(
+    /"https:[^"]*apple[^"]*"/,
+    '"https://x.test"',
+  );
+  assert.notEqual(elsewhere, saved);
+  writeFileSync(path, elsewhere);
+  // The test is tried whatever Contacts says, and then says what is missing.
+  const contactsSay = () => run("test").stdout;
+  assert.match(contactsSay(), /refused.*\n.*Make This My Card/);
+  assert.ok(JSON.parse(readFileSync(path, "utf8")).tested_at > 0);
+  fixture.contacts("a", [{ first: "Sam", isUser: true }]);
+  assert.doesNotMatch(contactsSay(), /whose account|Sam/);
+  // Its card alone would replace the whole one that the phone may have.
+  fixture.contacts("b", [{ first: "Sam", isUser: true }]);
+  const card = join(fixture.addressBookDir, "Sources/a/AddressBook-v22.abcddb");
+  writeFileSync(card, "not a database ".repeat(100));
+  assert.match(contactsSay(), /refused.*\n.*Full Disk Access/);
 });

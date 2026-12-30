@@ -22,7 +22,7 @@ const RECORD_BYTES = 4096;
 
 /**
  * "sent" means that the push service took it, not that the phone showed it.
- * "gone" means that this phone can't get any more, until it is paired again.
+ * "gone" means that this phone can't get any more, until it is connected again.
  */
 export type PushResult = "sent" | "failed" | "gone" | "unconfirmed";
 /** Tests must never reach a real push service, so they use a fake. */

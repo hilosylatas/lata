@@ -329,8 +329,14 @@ server.server.setRequestHandler(
     try {
       const { senders } = context;
       const sources = { outbox, phones, senders, recipients };
-      const answer = takeAnswer(sources, params.id, params.answer);
-      answers.log(answer.result);
+      let isDisconnect = false;
+      const answer = takeAnswer(sources, params.id, params.answer, () => {
+        isDisconnect = true;
+      });
+      // Always a line of its own, because it is why the phone isn't asked any
+      // more. It can happen only once for each time a phone is connected.
+      if (isDisconnect) log("the phone disconnected itself");
+      else answers.log(answer.result);
       return { ...answer };
     } catch (error) {
       answers.log(`failed (${(error as Error).name})`);

@@ -51,18 +51,19 @@ Never use Apple's name for Undo Send, because lata can't take back a text that w
 | member | Someone in a group chat. | 成员 | miembro | membre |
 | batch | Several separate texts that are approved together. Not a group chat. | 这批信息 (this batch), 批量发送信息 (send a batch) | lote de mensajes | lot de messages |
 | request | What an agent asks the user to approve or allow. | 请求 | solicitud | demande |
-| account | What the user's texts are sent from: their own number or email. | 账户 | cuenta | compte |
+| account | What the user's texts are sent from. The app shows whose it is with the name, phone numbers and emails on the user's own card in Contacts, but that is only a label. | 账户 | cuenta | compte |
 | filter | A rule that hides some messages from agents. The Chinese is clearer for a rule than Apple's 过滤器, so it is an exception. | 过滤规则 | filtro | filtre |
-| remove | Take away an allowed sender or a filter. It deletes no texts. | 移除 | quitar | retirer |
+| remove | Take away an allowed sender, a filter or the connected phone. It deletes no texts. | 移除 | quitar | retirer |
 | expire | A request, page or link no longer works, because its time is up. | 过期 | caducar | expirer |
 | paused | Sending has stopped for now, and can go on later. | 已暂停 | en pausa | en pause |
-| connect, connection | Set up an agent or a phone to work with lata. They get opposite powers: an agent can read texts, and send them if the user turned that on, while a phone can approve requests. Always make clear which one is meant. For the internet, say so: 网络连接, conexión a internet, connexion à Internet. | 连接 | conectar, conexión | connecter, connexion |
-| pair | What the apps say today for connecting a phone, so that it can approve. “Connect” will replace it ([#30](https://github.com/hilosylatas/lata/issues/30)). | 配对 | enlazar | jumeler |
-| QR code | The square code on the Mac's screen, which a phone scans to pair. | 二维码 | código QR | code QR |
+| connect, connection | Set up an agent or a phone to work with lata. They get opposite powers: an agent can read texts, and send them if the user turned that on, while a phone can approve requests. Always make clear which one is meant. To undo it, a phone is disconnected, and an agent's access is revoked. For the internet, say so: 网络连接, conexión a internet, connexion à Internet. | 连接 | conectar, conexión | connecter, connexion |
+| disconnect | Stop using this phone to approve requests. The user does it in the app, and the Mac then removes the phone. Only for a phone, never an agent. Not the same as losing the internet connection, or signing out. | 断开连接 | desconectar | déconnecter |
+| grant access, revoke access | Let agents use lata, or stop them. Revoking is done on the Mac. For agents, never a phone. | 授予访问权限、撤销访问权限 | conceder el acceso, revocar el acceso | accorder l’accès, révoquer l’accès |
+| QR code | The square code on the Mac's screen, which a phone scans to connect. | 二维码 | código QR | code QR |
 | tap | Touch something on a phone's screen. | 轻点 | tocar | toucher |
 | checkbox | A box to check on a page. | 复选框 | casilla | case |
 | check, uncheck | Turn a checkbox on or off. Not the same as checking whether something is right. The Chinese and Spanish are clearer for a box than Apple's 选择 and seleccionar, which mean select, so they are exceptions. | 勾选、取消勾选 | marcar, desmarcar | cocher, décocher |
-| link | An address that opens a page, such as to approve a text or add a passkey. In Spanish it looks like enlazar (pair), so use it only as a noun, and say which link it is. | 链接 | enlace | lien |
+| link | An address that opens a page, such as to approve a text or add a passkey. Say which link it is. In Spanish, use enlace only as a noun: a phone is connected (conectar), not linked (enlazar). | 链接 | enlace | lien |
 
 ## Names of apps and technology
 
