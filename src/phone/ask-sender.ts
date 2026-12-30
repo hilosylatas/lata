@@ -102,8 +102,8 @@ export class SenderRequests {
     const phone = readPhone(this.#phones);
     if (!phone || phone === "unreadable") {
       const why = phone
-        ? "lata can't read which phone is paired"
-        : "no phone is paired";
+        ? "lata can't read which phone is connected"
+        : "no phone is connected";
       throw new LataError(
         `The user was not asked, because ${why}. To allow the sender, they can ${allowOnMac(sender)}`,
       );
@@ -151,7 +151,7 @@ export class SenderRequests {
     if (push === "failed" || push === "gone") {
       const why =
         push === "gone"
-          ? "their phone doesn't get lata's notifications any more, and has to be paired again"
+          ? "their phone doesn't get lata's notifications any more, and has to be connected again"
           : "lata couldn't notify their phone. Call again to have it try again";
       throw new LataError(
         `The user was not asked: ${why}. Or they can ${allowOnMac(sender)}`,

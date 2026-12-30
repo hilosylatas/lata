@@ -34,7 +34,8 @@ const CHAT_SCHEMA = `
 const CONTACTS_SCHEMA = `
   CREATE TABLE ZABCDRECORD (
     Z_PK INTEGER PRIMARY KEY, ZFIRSTNAME VARCHAR, ZLASTNAME VARCHAR,
-    ZNICKNAME VARCHAR, ZORGANIZATION VARCHAR);
+    ZNICKNAME VARCHAR, ZORGANIZATION VARCHAR,
+    ZCONTAINERWHERECONTACTISME INTEGER);
   CREATE TABLE ZABCDPHONENUMBER (ZOWNER INTEGER, ZFULLNUMBER VARCHAR);
   CREATE TABLE ZABCDEMAILADDRESS (ZOWNER INTEGER, ZADDRESS VARCHAR);`;
 
@@ -55,6 +56,8 @@ export interface FixtureContact {
   organization?: string;
   phones?: string[];
   emails?: string[];
+  /** The user's own card. */
+  isUser?: boolean;
 }
 
 /** Builds throwaway Messages and Contacts databases with invented data. */
@@ -185,11 +188,12 @@ export class Fixture {
     db.exec(CONTACTS_SCHEMA);
     people.forEach((person, index) => {
       const owner = index + 1;
-      db.prepare("INSERT INTO ZABCDRECORD VALUES (?, ?, ?, NULL, ?)").run(
+      db.prepare("INSERT INTO ZABCDRECORD VALUES (?, ?, ?, NULL, ?, ?)").run(
         owner,
         person.first ?? null,
         person.last ?? null,
         person.organization ?? null,
+        person.isUser ? 1 : null,
       );
       for (const phone of person.phones ?? []) {
         db.prepare("INSERT INTO ZABCDPHONENUMBER VALUES (?, ?)").run(

@@ -8,7 +8,7 @@
 | --- | --- |
 | `LATA_ALLOW_CHATS` | Comma-separated chats to include, or `all`. If unset, all are included, except that the scheduled export then exports nothing and remote access doesn't start. |
 | `LATA_DENY_CHATS` | Comma-separated chats to hide. Wins over the allow list. |
-| `LATA_DEFAULT_COUNTRY_CODE` | Calling code for numbers saved without one. Default `1`. Start a number that includes its calling code with `+`, because without it some are misread. |
+| `LATA_DEFAULT_COUNTRY_CODE` | Calling code for numbers saved without one. Default `1`. Start a number that includes its calling code with `+`, because without it some are misread. Set it everywhere that `lata` runs: for each client that launches it, for `hilo`, for the scheduled export, and for the `senders`, `recipients` and `outbox` commands. Otherwise a number can be read differently there, so that `LATA_DENY_CHATS` doesn't match its chat. |
 | `LATA_LANGUAGE` | The language of the questions, previews, tool titles and `hilo` sign-in pages that you see, as a tag: English (`en`), Spanish (`es`), French (`fr`) or Simplified Chinese (`zh-Hans`). Default is the first of your Mac's languages that `lata` has, or else English. Set it for each client that launches `lata`, in `hilo`'s LaunchAgent, and for the commands below. A change takes effect when `lata` starts again. |
 | `LATA_UNKNOWN_SENDERS` | `withhold` (default) or `show`. |
 | `LATA_ALLOWED_SENDERS_FILE` | Where allowed senders are kept. Default `~/Library/Application Support/lata/allowed-senders.json`. If you change it, do so for every client that launches `lata`, for `hilo`, and for the `senders` command. What you allow on your phone is saved in `hilo`'s. |
@@ -28,8 +28,8 @@ These control [sending](#send-texts):
 | `LATA_ALLOWED_RECIPIENTS_FILE` | Where allowed recipients are kept. Default `~/Library/Application Support/lata/allowed-recipients.json`. If you change it, do so for every client that launches `lata`, for `hilo`, and for the `recipients` command. Whom you allow on your phone is saved in `hilo`'s. |
 | `LATA_ALLOW_GROUP_RECIPIENTS` | `on` lets you [allow a group](#allow-a-recipient) when you approve a text on your phone. Default `off`. |
 | `LATA_ALLOW_UNKNOWN_RECIPIENTS` | The same for someone who isn't in Contacts. Default `off`. |
-| `LATA_APPROVAL_PAGE` | The page that shows what is waiting. Default `https://e.hilosylatas.dev/`. To pair a phone with another one, set it for that command. |
-| `LATA_PHONE_FILE` | Where the paired phone is kept. Default `~/Library/Application Support/lata/phone.json`. If you change it, do so for every client that launches `lata`, for `hilo`, and for the `phone` command. |
+| `LATA_APPROVAL_PAGE` | The page that shows what is waiting. Default `https://e.hilosylatas.dev/`. To connect a phone with another one, set it for that command. |
+| `LATA_PHONE_FILE` | Where the connected phone is kept. Default `~/Library/Application Support/lata/phone.json`. If you change it, do so for every client that launches `lata`, for `hilo`, and for the `phone` command. |
 | `LATA_OUTBOX_FILE` | Where texts wait to be sent. Default `~/Library/Application Support/lata/outbox.db`. |
 
 Only the [scheduled export](scheduled-export.md) uses these:
@@ -67,7 +67,7 @@ It can be a phone number with its area code, an email or a short code. For a sen
 
 Agents can then read that sender's texts, including those already received. If [sending](#send-texts) is on, they can also reply to a message from them without asking you.
 
-If an agent asks for this, you confirm it on the Mac or, if you [paired one](#approve-from-your-phone), on your phone. Agents that connect through [`hilo`](https://github.com/hilosylatas/hilo) can ask only on your phone, and only about someone who wrote recently. If you tap **Don't allow**, agents can't ask about that sender again for a day.
+If an agent asks for this, you confirm it on the Mac or, if you [connected one](#approve-from-your-phone), on your phone. Agents that connect through [`hilo`](https://github.com/hilosylatas/hilo) can ask only on your phone, and only about someone who wrote recently. If you tap **Don't allow**, agents can't ask about that sender again for a day.
 
 If the phone can't open a request, or you want it out of the way, run `npm run senders -- cancel`. That allows nobody, and agents can ask again.
 
@@ -112,7 +112,7 @@ Cloud agents can check, cancel and replace only what came through `hilo`. If a r
 This needs [`hilo`](https://github.com/hilosylatas/hilo), running on this Mac, and an iPhone. On the Mac, run this with the hostname of your `hilo`:
 
 ```sh
-npm run phone -- pair mac.example.com   # also: status, test, remove
+npm run phone -- connect mac.example.com   # also: status, test, remove
 ```
 
 1. Scan the code with the iPhone's camera. On the page that opens, tap **Copy**, then add the page to your Home Screen.
@@ -127,9 +127,11 @@ This works for every client that launches `lata`, without more settings. Texts a
 
 A Focus can silence these notifications, so allow `lata` in its settings if you want them to get through. A paired Apple Watch can show them, but you answer on the phone.
 
-If notifications stop, run `npm run phone -- test`. It says whether you need to pair the phone again. You also need to if your `hilo`'s hostname changes.
+If notifications stop, run `npm run phone -- test`. If it says that it sent one and nothing arrives, check the phone's settings, or connect the phone again. You also need to connect it again if your `hilo`'s hostname changes.
 
-One phone can be paired at a time, and pairing another replaces it. If you lose the phone, run `npm run phone -- remove`. Old passkeys stay in your password manager, but `lata` no longer accepts them.
+The app's settings show whose account the phone is connected to: the name, numbers and emails on your own card in Contacts (**Card > Make This My Card**). They travel only in the test notification, so run `npm run phone -- test` after you change the card, or if the app doesn't show them.
+
+You can disconnect the phone in the app's settings while the Mac is on and `hilo` is running. A phone that was connected before the app could do this needs `npm run phone -- test` first. One phone can be connected at a time, and connecting another replaces it. If you lose the phone, run `npm run phone -- remove`. Old passkeys stay in your password manager, but `lata` no longer accepts them.
 
 ### Allow a recipient
 

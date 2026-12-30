@@ -41,6 +41,8 @@ const paired = z.object({
 const schema = z.object({
   pending: pending.nullable(),
   paired: paired.nullable(),
+  /** The stamp of the last test. It outlives the phone, which may come back. */
+  tested_at: z.number().optional(),
 });
 
 export type PushKeys = z.infer<typeof pushKeys>;
@@ -89,8 +91,19 @@ export class PhoneStore {
       const { pending } = value;
       const isExpected = pending?.id === phone.id && pending.expires_at > now;
       return isExpected
-        ? { value: { pending: null, paired: phone }, result: true }
+        ? { value: { ...value, pending: null, paired: phone }, result: true }
         : { value, result: false };
+    });
+  }
+
+  /**
+   * When the next test is sent, for the phone to tell which is newer. Always
+   * later than the one before, even if the clock was set back.
+   */
+  nextTest(now = Date.now()): number {
+    return this.#file.update((value) => {
+      const at = Math.max(now, (value.tested_at ?? 0) + 1);
+      return { value: { ...value, tested_at: at }, result: at };
     });
   }
 
@@ -104,10 +117,19 @@ export class PhoneStore {
     }));
   }
 
+  /** Only this phone, because another may have taken its place. */
+  disconnect(id: string): boolean {
+    return this.#file.update((value) =>
+      value.paired?.id === id
+        ? { value: { ...value, paired: null }, result: true }
+        : { value, result: false },
+    );
+  }
+
   /** Returns whether there was one. */
   remove(): boolean {
     return this.#file.update((value) => ({
-      value: { pending: null, paired: null },
+      value: { ...value, pending: null, paired: null },
       result: value.paired !== null,
     }));
   }

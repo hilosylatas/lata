@@ -88,11 +88,12 @@ test("follows the glossary's punctuation", () => {
 });
 
 test("uses no wording that the glossary rules out", () => {
-  // Apple's names for Undo Send, and its word for a filter in Chinese.
+  // Apple's names for Undo Send, its word for a filter in Chinese, and
+  // "pair" for connecting a phone.
   const never: Record<string, RegExp> = {
-    es: /deshacer envío|cancelar envío/i,
-    fr: /annuler l[’']envoi/i,
-    "zh-Hans": /撤回|过滤器/,
+    es: /deshacer envío|cancelar envío|enl[aá]z/i,
+    fr: /annuler l[’']envoi|jumel/i,
+    "zh-Hans": /撤回|过滤器|配对/,
   };
   // A button has to name what it cancels.
   const bareCancel = /^(cancelar|annuler|取消)$/i;

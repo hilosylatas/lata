@@ -103,9 +103,9 @@ const PUSHED = {
   failed:
     "lata couldn't notify the user's phone. Call again with the same request_id to have lata try again. ",
   phone_gone:
-    "The user's phone doesn't get lata's notifications any more. They can pair it again with this command in the lata folder on the Mac: npm run phone -- pair, followed by the hostname of their hilo. After that, call again with the same request_id. ",
+    "The user's phone doesn't get lata's notifications any more. They can connect it again with this command in the lata folder on the Mac: npm run phone -- connect, followed by the hostname of their hilo. After that, call again with the same request_id. ",
   phone_unreadable:
-    "lata can't read which phone is paired, so it can't ask there. The user can delete phone.json, which is in ~/Library/Application Support/lata unless they moved it, and pair the phone again. ",
+    "lata can't read which phone is connected, so it can't ask there. The user can delete phone.json, which is in ~/Library/Application Support/lata unless they moved it, and connect the phone again. ",
 };
 
 function askedOnPhone(status: SendStatus, isTooOften: boolean): string {

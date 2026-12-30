@@ -1,18 +1,20 @@
 // Lets the user choose the phone that approves sends:
-//   npm run phone -- pair mac.example.com
+//   npm run phone -- connect mac.example.com
 //   npm run phone -- status
 //   npm run phone -- test
 //   npm run phone -- remove
 import { loadConfig, parseHost } from "./config.ts";
+import { AddressBook } from "./contacts/address-book.ts";
 import { LataError } from "./errors.ts";
 import { textsFor } from "./i18n.ts";
+import { readAccount, testMessage } from "./phone/account.ts";
 import { newPairing, pairingLink } from "./phone/pairing.ts";
 import { sendPush } from "./phone/push.ts";
 import { drawQr, qrSquares } from "./phone/qr.ts";
 import { type Phone, PhoneStore } from "./phone/store.ts";
 
 const USAGE =
-  "Usage: npm run phone -- pair <hostname of your hilo> | status | test | remove";
+  "Usage: npm run phone -- connect <hostname of your hilo> | status | test | remove";
 const CHECK_MS = 500;
 
 const config = loadConfig();
@@ -21,21 +23,33 @@ const phones = new PhoneStore(config.phonePath);
 const RESULTS = {
   sent: "Sent a test notification. If it doesn't show up, check the app's settings on the phone, under Notifications.",
   failed: "The push service refused the test notification.",
-  gone: "This phone doesn't get notifications any more. Pair it again.",
+  gone: "This phone doesn't get notifications any more. Connect it again.",
   unconfirmed:
     "Couldn't reach the push service, or it didn't answer. Check the Mac's connection.",
 };
 
+/** Why the app can't show whose account it is. The test still arrives. */
+const NO_ACCOUNT = {
+  missing:
+    "The app can't show whose account this is, because Contacts doesn't say which card is yours. In Contacts on this Mac, select your card, then choose Card > Make This My Card, and run npm run phone -- test.",
+  unreadable:
+    "lata can't read all of Contacts, so it didn't send your name, numbers and emails. The app goes on showing what it has, if anything. Check that this app has Full Disk Access in System Settings > Privacy & Security, and that every account in Contacts works. Then restart this app, and run npm run phone -- test.",
+};
+
 async function sendTest(phone: Phone): Promise<void> {
-  const { host } = phone;
   const { language } = textsFor(config);
-  const result = await sendPush(phone, { test: true, host, language });
+  const account = readAccount(
+    new AddressBook(config.addressBookDir, config.defaultCountryCode),
+  );
+  const message = testMessage(phone, language, account, phones.nextTest());
+  const result = await sendPush(phone, message);
   if (result === "gone") phones.markGone(phone.id);
   console.log(RESULTS[result]);
+  if (typeof account === "string") console.log(NO_ACCOUNT[account]);
   if (result !== "sent") process.exitCode = 1;
 }
 
-async function pair(host: string): Promise<void> {
+async function connect(host: string): Promise<void> {
   // A program could show the code to itself. This only makes it less easy.
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new LataError("Run this yourself, in a terminal.");
@@ -54,7 +68,7 @@ async function pair(host: string): Promise<void> {
     const isPaired = phones.paired()?.id === pending.id;
     console.log(
       isPaired
-        ? "\nStopped, but a phone was already paired, and can approve sends and allow senders. If it isn't yours, run this now: npm run phone -- remove"
+        ? "\nStopped, but a phone was already connected, and can approve sends and allow senders. If it isn't yours, run this now: npm run phone -- remove"
         : "\nStopped. Nothing changed.",
     );
     process.exit(1);
@@ -73,29 +87,33 @@ async function pair(host: string): Promise<void> {
   const phone = phones.paired();
   if (phone?.id !== pending.id) {
     phones.giveUp(pending.id);
-    throw new LataError("No phone was paired in time. Nothing changed.");
+    throw new LataError("No phone was connected in time. Nothing changed.");
   }
-  console.log("Paired. lata now asks you on this phone.");
+  console.log("Connected. lata now asks you on this phone.");
   await sendTest(phone);
 }
 
 function paired(): Phone {
   const phone = phones.paired();
-  if (!phone) throw new LataError("No phone is paired.");
+  if (!phone) throw new LataError("No phone is connected.");
   return phone;
 }
 
 async function run([command, host, ...rest]: string[]): Promise<boolean> {
   if (rest.length > 0) return false;
-  if (command === "pair" && host) await pair(host);
+  // It was called "pair" before.
+  const isConnect = command === "connect" || command === "pair";
+  if (isConnect && host) await connect(host);
   else if (host !== undefined) return false;
   else if (command === "status") {
     const { host, page, paired_at } = paired();
     const date = new Date(paired_at).toLocaleString();
-    console.log(`Paired ${date}, through ${host}, with the app from ${page}`);
+    console.log(
+      `Phone connected ${date}, through ${host}, with the app from ${page}`,
+    );
   } else if (command === "test") await sendTest(paired());
   else if (command === "remove") {
-    console.log(phones.remove() ? "Removed." : "No phone was paired.");
+    console.log(phones.remove() ? "Removed." : "No phone was connected.");
   } else return false;
   return true;
 }

@@ -126,8 +126,8 @@ The user gets a text with a link and a code, and replies to approve. hilo isn't 
 Replaces the texts in 4c with notifications and a passkey ([#20](https://github.com/hilosylatas/lata/issues/20), [design](design.md#in-the-app)).
 
 - [x] First test on an iPhone: notifications arrive, and passkeys work in a Home Screen app. The longer test of how dependable they are was skipped, to try them in real use instead
-- [x] Pair a phone with a QR code, and replace or remove it
-- [x] Notify the paired phone, and check the signature that comes back
+- [x] Connect a phone with a QR code, and replace or remove it
+- [x] Notify the connected phone, and check the signature that comes back
 - [x] hilo passes on the answer
 - [x] The page can be installed, and approves or cancels
 - [x] After approving, the app shows how sending goes
@@ -150,7 +150,7 @@ Replaces the texts in 4c with notifications and a passkey ([#20](https://github.
 
 An agent can ask to allow a sender, and the user can confirm it in the [app](design.md#allow-a-sender-from-a-phone), not only on the Mac.
 
-- [x] When the user doesn't confirm on the Mac, notify the paired phone, and show who the sender is and what allowing them means
+- [x] When the user doesn't confirm on the Mac, notify the connected phone, and show who the sender is and what allowing them means
 - [x] Remote agents can ask too, but only about someone who wrote recently
 - [x] Change the list only with the passkey's signature
 - [x] Show only a valid number, short code or email, so that an agent can't add its own wording
