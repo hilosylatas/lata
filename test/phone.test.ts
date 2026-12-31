@@ -6,10 +6,17 @@ import {
   generateKeyPairSync,
   verify,
 } from "node:crypto";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -21,6 +28,7 @@ import type { ChatDb } from "../src/db/connection.ts";
 import { createTexts } from "../src/i18n.ts";
 import { testMessage } from "../src/phone/account.ts";
 import { takeAnswer, tellProgress } from "../src/phone/answer.ts";
+import { Connecting } from "../src/phone/connect.ts";
 import {
   disconnectKey,
   newPairing,
@@ -51,7 +59,6 @@ import {
   PAGE,
   pairAnswer,
   pairedPhone,
-  pairProof,
 } from "./fake-phone.ts";
 import { Fixture } from "./fixtures/build-db.ts";
 
@@ -205,13 +212,13 @@ test("connects only to Apple's push service", () => {
   }
 });
 
-test("pairs the phone that has the code, once, and in time", (t) => {
+test("a phone with the QR code only waits, and in time", (t) => {
   const { phones, answer, config } = setUp(t);
   const pending = newPairing({ page: PAGE, host: HOST });
   phones.expect(pending);
   assert.match(
     pairingLink(pending),
-    /^https:\/\/page\.example\.com\/#pair\/1\/mac\.example\.com\/[\w-]{43}\/[\w-]{87}$/,
+    /^https:\/\/page\.example\.com\/#pair\/2\/mac\.example\.com\/[\w-]{43}\/[\w-]{87}$/,
   );
   // hilo sees the ID, which must not lead to the secret.
   assert.notEqual(pending.id, pending.secret);
@@ -251,31 +258,351 @@ test("pairs the phone that has the code, once, and in time", (t) => {
   }
   assert.equal(phones.paired(), null);
 
-  assert.deepEqual(answer(pending.id, good), {
-    result: "paired",
-    proof: pairProof(pending.secret),
-  });
-  assert.equal(phones.paired()?.credential.id, credential);
+  assert.deepEqual(answer(pending.id, good), { result: "waiting" });
+  assert.equal(phones.paired(), null);
+  assert.equal(phones.pending()?.candidates.length, 1);
   assert.equal(statSync(config.phonePath).mode & 0o777, 0o600);
-  // The reply was lost, so the same phone asks again, encrypted anew.
-  assert.equal(
-    answer(pending.id, pairAnswer(pending.secret, details)).result,
-    "paired",
-  );
-  // Someone else who saw the code must not think that theirs is paired.
-  assert.deepEqual(
-    answer(pending.id, pairAnswer(pending.secret, fakePhone().details)),
-    { result: "gone" },
-  );
-  assert.equal(phones.paired()?.credential.id, credential);
 
   const late = newPairing({ page: PAGE, host: HOST }, Date.now() - HOUR_MS);
   phones.expect(late);
   assert.deepEqual(answer(late.id, pairAnswer(late.secret, details)), {
     result: "gone",
   });
-  // The first phone still works, because nothing took its place.
-  assert.equal(phones.paired()?.credential.id, credential);
+});
+
+/** What the `connect` command does, with phones that scan its QR code. */
+function connecting(t: TestContext, results: PushResult[] = []) {
+  const setup = setUp(t);
+  const { phones, answer, config } = setup;
+  const pending = newPairing({ page: PAGE, host: HOST }, Date.now(), null);
+  phones.expect(pending);
+  const pushes: {
+    endpoint: string;
+    message: { code: string; pairing: string; passkey: unknown };
+  }[] = [];
+  const connect = new Connecting(
+    phones,
+    pending,
+    async ({ subscription }, message) => {
+      const { endpoint } = subscription;
+      pushes.push({ endpoint, message: message as never });
+      return results.shift() ?? "sent";
+    },
+    "en",
+  );
+  const scan = (details = fakePhone().details) =>
+    answer(pending.id, pairAnswer(pending.secret, details)).result;
+  /** One that the phone would show, because it names its passkey. */
+  const codeOn = ({ subscription, credential }: Details) =>
+    pushes.findLast(
+      ({ endpoint, message }) =>
+        endpoint === subscription.endpoint &&
+        isDeepStrictEqual(message.passkey, credential),
+    )?.message.code;
+  /** Six digits that no phone got. */
+  const wrong = () => {
+    const codes = pushes.map(({ message }) => message.code);
+    return ["111111", "222222", "333333", "444444", "555555", "666666"].find(
+      (code) => !codes.includes(code),
+    ) as string;
+  };
+  return { ...setup, pending, connect, pushes, scan, codeOn, wrong, config };
+}
+
+type Details = ReturnType<typeof fakePhone>["details"];
+
+/** Each has its own address, as real ones do. */
+function phoneAt(name: string) {
+  const phone = fakePhone();
+  phone.details.subscription.endpoint = `https://web.push.apple.com/${name}`;
+  return phone;
+}
+
+test("connects the phone whose code the user types, not the first", (t) => {
+  const { phones, connect, pushes, scan, codeOn, pending, config } =
+    connecting(t);
+  const [stranger, own] = [phoneAt("stranger"), phoneAt("own")];
+  assert.equal(scan(stranger.details), "waiting");
+  assert.deepEqual(
+    connect.sendCodes().map(({ isAnother }) => isAnother),
+    [false],
+  );
+  assert.equal(scan(own.details), "waiting");
+  assert.deepEqual(
+    connect.sendCodes().map(({ isAnother }) => isAnother),
+    [true],
+  );
+  assert.deepEqual(connect.sendCodes(), []);
+  const code = codeOn(own.details) ?? "";
+  assert.match(code, /^\d{6}$/);
+  assert.notEqual(code, codeOn(stranger.details));
+  assert.equal(pushes.length, 2);
+  assert.deepEqual(pushes[1]?.message, {
+    code,
+    pairing: pending.id,
+    passkey: own.details.credential,
+    language: "en",
+  });
+  // Only in the memory of the command that the user started.
+  assert.ok(!readFileSync(config.phonePath, "utf8").includes(`"${code}"`));
+  assert.equal(phones.paired(), null);
+
+  const entered = connect.enter(` ${code.slice(0, 3)} ${code.slice(3)}\n`);
+  assert.equal(entered.result, "connected");
+  assert.equal(phones.paired()?.credential.id, own.credential);
+  assert.equal(phones.pending(), null);
+  assert.equal(connect.isWaiting(), false);
+  // The stranger's is worth nothing now, and neither is the QR code.
+  assert.equal(scan(stranger.details), "gone");
+  assert.equal(scan(own.details), "gone");
+  assert.equal(
+    connect.enter(codeOn(stranger.details) ?? "").result,
+    "too_late",
+  );
+  assert.equal(phones.paired()?.credential.id, own.credential);
+});
+
+test("the QR code's secret can't disconnect the phone later", (t) => {
+  const { phones, connect, scan, codeOn, pending, answer } = connecting(t);
+  const { details } = phoneAt("own");
+  scan(details);
+  connect.sendCodes();
+  assert.equal(connect.enter(codeOn(details) ?? "").result, "connected");
+  const phone = phones.paired();
+  assert.ok(phone);
+  assert.equal(phone.id, pending.id);
+  assert.deepEqual(answer(phone.id, cancel(disconnectKey(pending))), {
+    result: "refused",
+  });
+  const { disconnect, connected_at } = testMessage(phone, "en", "missing", 1);
+  assert.equal(connected_at, phone.paired_at);
+  assert.equal(
+    answer(disconnect.id, cancel(disconnect.key)).result,
+    "cancelled",
+  );
+  assert.equal(phones.paired(), null);
+});
+
+test("a front end that saw the QR code can't get its passkey connected", (t) => {
+  const { connect, scan, codeOn, phones } = connecting(t);
+  const [own, thief] = [phoneAt("own"), phoneAt("thief")];
+  const { subscription, credential } = own.details;
+  // It passes these on in place of what the phone sent, which gets the codes.
+  const swapped = [
+    { subscription, credential: thief.details.credential },
+    {
+      subscription,
+      credential: {
+        id: credential.id,
+        public_key: thief.details.credential.public_key,
+      },
+    },
+  ];
+  for (const details of swapped) assert.equal(scan(details), "waiting");
+  connect.sendCodes();
+  // They name another passkey, so the phone shows none.
+  assert.equal(codeOn(own.details), undefined);
+  for (const details of swapped) assert.ok(codeOn(details));
+  // Once the phone's own answer gets through, its code connects only that.
+  scan(own.details);
+  connect.sendCodes();
+  assert.equal(connect.enter(codeOn(own.details) ?? "").result, "connected");
+  assert.deepEqual(phones.paired()?.credential, credential);
+});
+
+test("three wrong codes end it, and the old phone goes on working", async (t) => {
+  const { phones, connect, scan, codeOn, wrong, ask, answer, pending } =
+    connecting(t);
+  const old = pairedPhone(phones);
+  phones.expect(pending);
+  const { details, approve } = phoneAt("new");
+  scan(details);
+  connect.sendCodes();
+  // A phone that waits can't approve, and the one from before still can.
+  const { push } = await ask();
+  assert.equal(answer(push.id, approve(push.id)).result, "refused");
+  for (const text of ["", "12345", "1234567", "abcdef"]) {
+    assert.deepEqual(connect.enter(text), { result: "unreadable" });
+  }
+  assert.deepEqual(connect.enter(wrong()), { result: "wrong", left: 2 });
+  assert.deepEqual(connect.enter(wrong()), { result: "wrong", left: 1 });
+  assert.deepEqual(connect.enter(wrong()), { result: "too_many" });
+  assert.equal(connect.isWaiting(), false);
+  assert.equal(connect.enter(codeOn(details) ?? "").result, "too_late");
+  assert.equal(scan(details), "gone");
+  assert.equal(phones.paired()?.credential.id, old.credential);
+  assert.equal(answer(push.id, old.approve(push.id)).result, "approved");
+});
+
+test("a code is worth nothing after 15 minutes, or once the user stops", (t) => {
+  for (const end of ["time", "stop"]) {
+    const { phones, connect, scan, codeOn, pending } = connecting(t);
+    const { details } = phoneAt("own");
+    scan(details);
+    connect.sendCodes();
+    if (end === "stop") connect.stop();
+    else {
+      const { candidates } = phones.pending() ?? { candidates: [] };
+      phones.expect({ ...pending, candidates, expires_at: Date.now() - 1 });
+    }
+    assert.equal(connect.enter(codeOn(details) ?? "").result, "too_late");
+    assert.deepEqual(connect.sendCodes(), []);
+    assert.equal(phones.paired(), null);
+  }
+});
+
+test("a phone that asks again gets the same code, a few times", async (t) => {
+  const { connect, scan, pushes, phones } = connecting(t, ["failed"]);
+  const { details } = phoneAt("own");
+  scan(details);
+  assert.equal(await connect.sendCodes()[0]?.result, "failed");
+  scan(details);
+  const [again] = connect.sendCodes();
+  assert.equal(again?.isAnother, false);
+  assert.equal(await again?.result, "sent");
+  for (let i = 0; i < 10; i += 1) {
+    assert.equal(scan(details), "waiting");
+    connect.sendCodes();
+  }
+  // The one that failed doesn't count.
+  assert.equal(pushes.length, 6);
+  scan(details);
+  assert.equal(await connect.sendCodes()[0]?.result, "too_often");
+  assert.deepEqual(connect.sendCodes(), []);
+  assert.equal(new Set(pushes.map(({ message }) => message.code)).size, 1);
+  assert.equal(phones.pending()?.candidates.length, 1);
+});
+
+test("a phone whose address is gone gets another with the next QR code", async (t) => {
+  for (const isSame of [true, false]) {
+    const { phones, connect, scan, pending } = connecting(t, ["gone"]);
+    const old = pairedPhone(phones);
+    const kept = phones.keysToKeep();
+    assert.ok(kept);
+    phones.expect({ ...pending, push_keys: kept });
+    const { details } = isSame ? old : phoneAt("another");
+    scan(details);
+    assert.equal(await connect.sendCodes()[0]?.result, "gone");
+    // Another phone's says nothing about the one that is connected.
+    assert.equal(phones.paired()?.is_gone ?? false, isSame);
+    // It may go on sending the same address for as long as the key is the same.
+    assert.equal(phones.keysToKeep(), null);
+  }
+});
+
+test("a dead key stays dead, also if the next one dies too", (t) => {
+  const { phones } = setUp(t);
+  pairedPhone(phones);
+  const phone = phones.paired();
+  assert.ok(phone);
+  const goneFor = (push_keys: typeof phone.push_keys) =>
+    phones.candidateGone({
+      ...phone,
+      push_keys,
+      subscription: phoneAt("other").details.subscription,
+    });
+  goneFor(phone.push_keys);
+  assert.equal(phones.keysToKeep(), null);
+  goneFor(newPairing({ page: PAGE, host: HOST }).push_keys);
+  assert.equal(phones.keysToKeep(), null);
+  assert.equal(phones.paired()?.is_gone, undefined);
+  // The next phone has a key of its own.
+  pairedPhone(phones);
+  assert.deepEqual(phones.keysToKeep(), phones.paired()?.push_keys);
+});
+
+test("a key stays dead if another phone connects with it", async (t) => {
+  for (const isReplacing of [false, true]) {
+    const { phones, connect, scan, codeOn, pending } = connecting(t, ["gone"]);
+    if (isReplacing) {
+      pairedPhone(phones);
+      const kept = phones.keysToKeep();
+      assert.ok(kept);
+      phones.expect({ ...pending, push_keys: kept });
+    }
+    const [dead, own] = [phoneAt("dead").details, phoneAt("own").details];
+    scan(dead);
+    assert.equal(await connect.sendCodes()[0]?.result, "gone");
+    scan(own);
+    assert.equal(await connect.sendCodes()[0]?.result, "sent");
+    assert.equal(connect.enter(codeOn(own) ?? "").result, "connected");
+    assert.equal(phones.keysToKeep(), null);
+    // Its own address works.
+    assert.equal(phones.paired()?.is_gone, undefined);
+  }
+});
+
+test("a busy file doesn't hide that an address is gone", async (t) => {
+  const { phones, connect, scan, pending, config } = connecting(t, ["gone"]);
+  const { details } = pairedPhone(phones);
+  const kept = phones.keysToKeep();
+  assert.ok(kept);
+  phones.expect({ ...pending, push_keys: kept });
+  scan(details);
+  const lock = `${config.phonePath}.lock`;
+  const [sent] = connect.sendCodes();
+  writeFileSync(lock, "");
+  assert.equal(await sent?.result, "gone");
+  rmSync(lock);
+  assert.deepEqual(phones.keysToKeep(), kept);
+  // It is saved the next time, or when the user stops.
+  connect.stop();
+  assert.equal(phones.keysToKeep(), null);
+  assert.equal(phones.paired()?.is_gone, true);
+});
+
+test("a busy file costs no code, and allows no extra try", (t) => {
+  const { phones, connect, scan, codeOn, wrong, config } = connecting(t);
+  const { details } = phoneAt("own");
+  scan(details);
+  connect.sendCodes();
+  const code = codeOn(details) ?? "";
+  const lock = `${config.phonePath}.lock`;
+  writeFileSync(lock, "");
+  assert.throws(() => connect.enter(code), /another process. Try again/);
+  rmSync(lock);
+  assert.equal(phones.paired(), null);
+  connect.enter(wrong());
+  connect.enter(wrong());
+  writeFileSync(lock, "");
+  assert.equal(connect.enter(wrong()).result, "too_many");
+  rmSync(lock);
+  assert.equal(connect.isWaiting(), false);
+  assert.equal(connect.enter(code).result, "too_late");
+  assert.equal(phones.paired(), null);
+});
+
+test("the same code works once the file isn't busy", (t) => {
+  const { connect, scan, codeOn, config } = connecting(t);
+  const { details } = phoneAt("own");
+  scan(details);
+  connect.sendCodes();
+  const lock = `${config.phonePath}.lock`;
+  writeFileSync(lock, "");
+  assert.throws(() => connect.enter(codeOn(details) ?? ""));
+  rmSync(lock);
+  assert.equal(connect.enter(codeOn(details) ?? "").result, "connected");
+});
+
+test("only a few phones can wait, each with its own code", (t) => {
+  const { connect, scan, pushes, phones } = connecting(t);
+  const all = ["a", "b", "c", "d", "e"].map((name) => phoneAt(name).details);
+  for (const details of all) assert.equal(scan(details), "waiting");
+  assert.equal(scan(phoneAt("f").details), "refused");
+  assert.equal(scan(all[0]), "waiting");
+  connect.sendCodes();
+  assert.equal(new Set(pushes.map(({ message }) => message.code)).size, 5);
+  assert.equal(phones.pending()?.candidates.length, 5);
+});
+
+test("refuses an app that wouldn't ask for the code", (t) => {
+  const { answer, pending, phones } = connecting(t);
+  const { details } = fakePhone();
+  assert.deepEqual(
+    answer(pending.id, pairAnswer(pending.secret, details, "key")),
+    { result: "refused" },
+  );
+  assert.deepEqual(phones.pending()?.candidates, []);
 });
 
 test("a phone can disconnect itself, and only itself", async (t) => {
@@ -771,7 +1098,7 @@ test("pairing again keeps the push key, unless the phone is gone", async (t) => 
   const { phones, ask, results } = setUp(t);
   pairedPhone(phones);
   const keyOfNext = () =>
-    newPairing({ page: PAGE, host: HOST }, Date.now(), phones.paired())
+    newPairing({ page: PAGE, host: HOST }, Date.now(), phones.keysToKeep())
       .push_keys.public;
   const key = phones.paired()?.push_keys.public;
   assert.equal(keyOfNext(), key);

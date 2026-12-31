@@ -60,6 +60,7 @@ Never use Apple's name for Undo Send, because lata can't take back a text that w
 | disconnect | Stop using this phone to approve requests. The user does it in the app, and the Mac then removes the phone. Only for a phone, never an agent. Not the same as losing the internet connection, or signing out. | 断开连接 | desconectar | déconnecter |
 | grant access, revoke access | Let agents use lata, or stop them. Revoking is done on the Mac. For agents, never a phone. | 授予访问权限、撤销访问权限 | conceder el acceso, revocar el acceso | accorder l’accès, révoquer l’accès |
 | QR code | The square code on the Mac's screen, which a phone scans to connect. | 二维码 | código QR | code QR |
+| confirmation code | The 6 digits that a phone shows while it is being connected, and that the user types on the Mac. Not the QR code, and not a sign-in code that someone gets by text. | 确认码 | código de confirmación | code de confirmation |
 | tap | Touch something on a phone's screen. | 轻点 | tocar | toucher |
 | checkbox | A box to check on a page. | 复选框 | casilla | case |
 | check, uncheck | Turn a checkbox on or off. Not the same as checking whether something is right. The Chinese and Spanish are clearer for a box than Apple's 选择 and seleccionar, which mean select, so they are exceptions. | 勾选、取消勾选 | marcar, desmarcar | cocher, décocher |

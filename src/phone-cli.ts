@@ -3,13 +3,15 @@
 //   npm run phone -- status
 //   npm run phone -- test
 //   npm run phone -- remove
+import { clearLine, createInterface, cursorTo } from "node:readline";
 import { loadConfig, parseHost } from "./config.ts";
 import { AddressBook } from "./contacts/address-book.ts";
 import { LataError } from "./errors.ts";
 import { textsFor } from "./i18n.ts";
 import { readAccount, testMessage } from "./phone/account.ts";
+import { Connecting } from "./phone/connect.ts";
 import { newPairing, pairingLink } from "./phone/pairing.ts";
-import { sendPush } from "./phone/push.ts";
+import { type PushResult, sendPush } from "./phone/push.ts";
 import { drawQr, qrSquares } from "./phone/qr.ts";
 import { type Phone, PhoneStore } from "./phone/store.ts";
 
@@ -36,7 +38,7 @@ const NO_ACCOUNT = {
     "lata can't read all of Contacts, so it didn't send your name, numbers and emails. The app goes on showing what it has, if anything. Check that this app has Full Disk Access in System Settings > Privacy & Security, and that every account in Contacts works. Then restart this app, and run npm run phone -- test.",
 };
 
-async function sendTest(phone: Phone): Promise<void> {
+async function sendTest(phone: Phone): Promise<PushResult> {
   const { language } = textsFor(config);
   const account = readAccount(
     new AddressBook(config.addressBookDir, config.defaultCountryCode),
@@ -47,50 +49,165 @@ async function sendTest(phone: Phone): Promise<void> {
   console.log(RESULTS[result]);
   if (typeof account === "string") console.log(NO_ACCOUNT[account]);
   if (result !== "sent") process.exitCode = 1;
+  return result;
 }
+
+const ANOTHER =
+  "Another phone used this QR code too. Type only the code on your own phone.";
+/** What became of a code. */
+const CODE_RESULTS = {
+  sent: "Sent a code to the phone. Type it here.",
+  unconfirmed:
+    "Couldn't tell whether the code reached the phone. If it did, type it here. Otherwise, ask for it again on the phone.",
+  failed:
+    "Couldn't send a code to the phone. Check the Mac's connection, then ask for the code again on the phone.",
+  gone: "This phone doesn't get notifications any more. Press Ctrl-C, run this command again, and scan the new QR code.",
+  too_often:
+    "The phone has asked for its code too often, so lata won't send it again. Type the code if the phone shows it. Otherwise, press Ctrl-C and run this command again.",
+};
+const UNDO = "To undo that, run npm run phone -- remove.";
+const NO_TEST =
+  "The phone may not know yet that it is connected, and may still show the code. To tell it, run npm run phone -- test.";
+
+const NOTHING = "Nothing changed.";
+/** With a new push key, a phone has to give up its address to connect again. */
+const NEW_KEY =
+  "This QR code replaces the key for notifications. If you scan it with the phone that is connected now, finish connecting, or that phone may stop getting notifications.";
+const MAY_BE_SILENT =
+  "If you scanned the QR code with the phone that was connected already, it may not get notifications any more, so connect it again.";
 
 async function connect(host: string): Promise<void> {
   // A program could show the code to itself. This only makes it less easy.
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new LataError("Run this yourself, in a terminal.");
   }
+  const current = phones.paired();
+  const kept = phones.keysToKeep();
+  const isRisky = current !== null && !current.is_gone && kept === null;
   const pending = newPairing(
     { page: config.approvalPage, host: parseHost(host) },
     Date.now(),
-    phones.paired(),
+    kept,
   );
   const link = pairingLink(pending);
   const squares = qrSquares(link);
   phones.expect(pending);
-  process.once("SIGINT", () => {
-    // First, so that no phone can be paired after the check.
-    phones.giveUp(pending.id);
-    const isPaired = phones.paired()?.id === pending.id;
-    console.log(
-      isPaired
-        ? "\nStopped, but a phone was already connected, and can approve sends and allow senders. If it isn't yours, run this now: npm run phone -- remove"
-        : "\nStopped. Nothing changed.",
-    );
-    process.exit(1);
-  });
+  const { language } = textsFor(config);
+  const connecting = new Connecting(phones, pending, sendPush, language);
   console.log(
     squares
       ? `${drawQr(squares)}\n\nScan this with your iPhone's camera, and follow the steps there.`
       : `Open this on your iPhone, and follow the steps there:\n\n${link}`,
   );
   console.log(
-    "Don't share it: whoever uses it first can approve sends and allow senders. It works once, for 15 minutes. hilo must be running.\n\nWaiting for the phone. Press Ctrl-C to stop.",
+    "The phone then shows a code to type here. The QR code works for 15 minutes. hilo must be running.\n\nWaiting for the phone. Press Ctrl-C to stop.",
   );
-  while (phones.pending()?.id === pending.id) {
+  if (isRisky) console.log(`\n${NEW_KEY}`);
+  const phone = await askForCode(connecting, isRisky ? MAY_BE_SILENT : NOTHING);
+  console.log("Connected. lata now asks you on this phone.");
+  // Only the test tells the phone.
+  let result: PushResult | null = null;
+  // It can take a while without a good connection.
+  process.once("SIGINT", () => {
+    console.log(`\nStopped, but the phone is connected. ${UNDO}\n${NO_TEST}`);
+    process.exit(1);
+  });
+  try {
+    result = await sendTest(phone);
+  } finally {
+    // One that is gone can't get another test either, and has to connect again.
+    if (result !== "sent" && result !== "gone") console.log(NO_TEST);
+  }
+}
+
+/**
+ * Until the user typed the code that their phone shows. `unfinished` is what to
+ * say if they never do.
+ */
+async function askForCode(
+  connecting: Connecting,
+  unfinished: string,
+): Promise<Phone> {
+  const input = createInterface({
+    input: process.stdin,
+    output: process.stdout,
+    prompt: "Code: ",
+  });
+  let isAsking = false;
+  let phone: Phone | null = null;
+  let isWrong = false;
+  let isOver = false;
+  let failure: unknown = null;
+  /** Keeps what the user has typed so far. */
+  const say = (text: string) => {
+    clearLine(process.stdout, 0);
+    cursorTo(process.stdout, 0);
+    console.log(text);
+    if (isAsking) input.prompt(true);
+  };
+  const stop = () => {
+    connecting.stop();
+    console.log(
+      phone
+        ? `\nStopped, but the phone is connected. ${UNDO}\n${NO_TEST}`
+        : `\nStopped. ${unfinished}`,
+    );
+    process.exit(1);
+  };
+  // The first is Ctrl-C while it reads what the user types, and the second
+  // Ctrl-D.
+  input.once("SIGINT", stop);
+  input.once("close", stop);
+  process.once("SIGINT", stop);
+  const enter = (line: string) => {
+    const entered = connecting.enter(line);
+    if (entered.result === "connected") phone = entered.phone;
+    else if (entered.result === "unreadable") say("The code has 6 digits.");
+    else if (entered.result === "wrong") {
+      const { left } = entered;
+      const tries = left === 1 ? "1 more try" : `${left} more tries`;
+      say(`That isn't the code on your phone. You have ${tries}.`);
+    } else if (entered.result === "too_many") isWrong = true;
+  };
+  input.on("line", (line) => {
+    if (!isAsking || isOver || phone || isWrong) return;
+    try {
+      enter(line);
+    } catch (error) {
+      // Such as if the file is busy, and then the same code still works.
+      if (error instanceof LataError) say(error.message);
+      else failure = error;
+    }
+  });
+  while (!phone && !failure && connecting.isWaiting()) {
+    for (const { isAnother, result } of connecting.sendCodes()) {
+      isAsking = true;
+      if (isAnother) say(ANOTHER);
+      // Not awaited, because the push service can take long to answer, and the
+      // user may type a code meanwhile.
+      result.then(
+        (sent) => {
+          if (!isOver && !phone && !isWrong) say(CODE_RESULTS[sent]);
+        },
+        (error) => {
+          failure = error;
+        },
+      );
+    }
     await new Promise((resolve) => setTimeout(resolve, CHECK_MS));
   }
-  const phone = phones.paired();
-  if (phone?.id !== pending.id) {
-    phones.giveUp(pending.id);
-    throw new LataError("No phone was connected in time. Nothing changed.");
-  }
-  console.log("Connected. lata now asks you on this phone.");
-  await sendTest(phone);
+  isOver = true;
+  process.off("SIGINT", stop);
+  input.off("close", stop);
+  input.close();
+  if (phone) return phone;
+  connecting.stop();
+  if (failure) throw failure;
+  throw new LataError(
+    isWrong
+      ? `Too many wrong codes. ${unfinished} To try again, get a new QR code.`
+      : `No phone was connected in time. ${unfinished}`,
+  );
 }
 
 function paired(): Phone {
