@@ -7,7 +7,7 @@ import type { Outbox } from "../send/outbox.ts";
 import { countProgress, type Progress } from "../send/progress.ts";
 import { currentStates } from "../send/verify.ts";
 import type { Senders } from "../senders.ts";
-import { disconnectKey, pairingResultKey, readPairing } from "./pairing.ts";
+import { disconnectKey, readPairing } from "./pairing.ts";
 import { allowChallenge, isApprovedBy } from "./passkey.ts";
 import type { StoppedSends } from "./stopped.ts";
 import type { Phone, PhoneStore } from "./store.ts";
@@ -18,7 +18,8 @@ import type { Phone, PhoneStore } from "./store.ts";
 
 export type AnswerResult =
   | { result: "approved" | "cancelled"; count: number; proof: string }
-  | { result: "paired"; proof: string }
+  /** Has no proof, because it says nothing that the app acts on. */
+  | { result: "waiting" }
   | { result: "refused" | "gone" };
 
 export type ProgressResult =
@@ -77,31 +78,16 @@ const prove = (key: string, result: string) =>
     .update(result)
     .digest("base64url");
 
+/** Connects nothing yet. The user has to type the code that this phone gets. */
 function takePairing(
   phones: PhoneStore,
   id: string,
   sealed: string,
 ): AnswerResult {
-  const paired = (secret: string): AnswerResult => ({
-    result: "paired",
-    proof: prove(pairingResultKey({ secret }), "paired"),
-  });
   const pending = phones.pending();
-  if (pending?.id === id) {
-    const phone = readPairing(sealed, pending);
-    if (!phone) return { result: "refused" };
-    if (phones.pair(phone)) return paired(pending.secret);
-  }
-  // The phone may not have heard that it worked, and tried again. Someone else
-  // who saw the QR code must not be told that their phone is paired.
-  const current = phones.paired();
-  if (current?.id !== id) return { result: "gone" };
-  const again = readPairing(sealed, current);
-  const isSamePhone =
-    again?.credential.id === current.credential.id &&
-    again.credential.public_key === current.credential.public_key &&
-    again.subscription.endpoint === current.subscription.endpoint;
-  return isSamePhone ? paired(current.secret) : { result: "gone" };
+  if (pending?.id !== id) return { result: "gone" };
+  const phone = readPairing(sealed, pending);
+  return { result: phone ? phones.offer(phone) : "refused" };
 }
 
 /**

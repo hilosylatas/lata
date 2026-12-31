@@ -117,7 +117,12 @@ npm run phone -- connect mac.example.com   # also: status, test, remove
 
 1. Scan the code with the iPhone's camera. On the page that opens, tap **Copy**, then add the page to your Home Screen.
 2. Open `lata` from the Home Screen, and tap **Paste**.
-3. Turn on notifications, and create a passkey. A test notification follows.
+3. Turn on notifications, and create a passkey.
+4. The phone shows a confirmation code. Type it on the Mac, where the command is waiting. A test notification follows.
+
+If the command says that another phone used the QR code too, type only the code on your own phone. After 3 wrong codes, or 15 minutes, you need a new QR code. A phone that was connected before stays connected until you type the new one's code. If the command says that the QR code replaces the key for notifications, finish connecting: if you stop halfway with that same phone, it may not get notifications until you connect it again.
+
+The code comes in a notification. If it doesn't arrive, check that the Mac is online, and ask for it again on the phone. If the phone says that your Mac didn't accept the QR code, `hilo` may still be running an older `lata`, so restart it.
 
 When something needs your approval, your agent asks you on the Mac first, if it can and there are at most 5 texts. If you don't answer within a minute, or it can't ask, the phone gets a notification. Open it, check every recipient and text, then approve with Face ID or cancel. The app then shows how many texts were sent, and whether any weren't.
 

@@ -33,7 +33,8 @@ export function readAccount(
  * The test notification, which also brings what the app's settings need. Without
  * an account, the app keeps the one it has, and null makes it forget that. `at`
  * comes from `nextTest`, and keeps an older one that arrives late from taking a
- * newer one's place.
+ * newer one's place. `connected_at` tells the app which requests came after that,
+ * because the test can be much later.
  */
 export const testMessage = (
   phone: Phone,
@@ -44,6 +45,7 @@ export const testMessage = (
   test: true,
   at,
   host: phone.host,
+  connected_at: phone.paired_at,
   language,
   disconnect: { id: phone.id, key: disconnectKey(phone) },
   ...(account === "unreadable"

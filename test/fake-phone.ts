@@ -103,23 +103,17 @@ export const askProgress = (key: string, nonce = "n".repeat(22)) =>
     proof: batchProof(key, `ask ${nonce}`),
   });
 
-export function pairProof(secret: string): string {
+/** `purpose` was "key" in the app that knew only version 1 of the link. */
+export function pairAnswer(
+  secret: string,
+  details: unknown,
+  purpose = "candidate",
+): string {
   const key = hkdfSync(
     "sha256",
     Buffer.from(secret, "base64url"),
     "",
-    "lata pairing result",
-    32,
-  );
-  return hmac(Buffer.from(key), "paired").toString("base64url");
-}
-
-export function pairAnswer(secret: string, details: unknown): string {
-  const key = hkdfSync(
-    "sha256",
-    Buffer.from(secret, "base64url"),
-    "",
-    "lata pairing key",
+    `lata pairing ${purpose}`,
     32,
   );
   const iv = randomBytes(12);

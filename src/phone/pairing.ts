@@ -9,8 +9,9 @@ import { z } from "zod";
 import { isPushAddress } from "./push.ts";
 import type { PendingPhone, Phone, PushKeys } from "./store.ts";
 
-// A new phone proves itself with a secret that it can only get from the QR code
-// on the Mac. hilo carries its answer, but can't read it or make one up.
+// A new phone gets a secret from the QR code on the Mac. hilo carries its answer,
+// but can't read it or make one up. Others may see the QR code too, so the user
+// also has to type the code that the phone gets next, in connect.ts.
 //
 // The user reads "connect". The code says "pair", because the link, the answer
 // and the keys do, and the app and hilo have to agree on those.
@@ -54,14 +55,14 @@ function newPushKeys(): PushKeys {
 }
 
 /**
- * `current` is the phone that this one may replace. It is often the same one,
- * and a phone can have only one push address, for one key. With the same key,
- * its address keeps working if the user stops halfway.
+ * `kept` are those of the phone that this one may replace. It is often the same
+ * one, and a phone can have only one push address, for one key. With the same
+ * key, its address keeps working if the user stops halfway.
  */
 export function newPairing(
   { page, host }: { page: string; host: string },
   now = Date.now(),
-  current: Phone | null = null,
+  kept: PushKeys | null = null,
 ): PendingPhone {
   const secret = randomBytes(32).toString("base64url");
   return {
@@ -69,15 +70,11 @@ export function newPairing(
     secret,
     page,
     host,
-    // An address that is gone stays gone, so that phone needs a new one.
-    push_keys: current && !current.is_gone ? current.push_keys : newPushKeys(),
+    push_keys: kept ?? newPushKeys(),
     expires_at: now + VALID_MS,
+    candidates: [],
   };
 }
-
-/** Signs what lata tells a new phone, which can't trust hilo to say it. */
-export const pairingResultKey = ({ secret }: Pick<PendingPhone, "secret">) =>
-  derive(secret, "result").toString("base64url");
 
 /**
  * Lets the phone disconnect itself, and nothing else. It gets this in the test
@@ -86,9 +83,12 @@ export const pairingResultKey = ({ secret }: Pick<PendingPhone, "secret">) =>
 export const disconnectKey = ({ secret }: Pick<Phone, "secret">) =>
   derive(secret, "disconnect").toString("base64url");
 
-/** What the QR code says. Browsers don't send the part after the "#". */
+/**
+ * What the QR code says. Browsers don't send the part after the "#". This is
+ * version 2. An app that knows only version 1 doesn't show the code to type.
+ */
 export const pairingLink = ({ page, host, secret, push_keys }: PendingPhone) =>
-  `${page}#pair/1/${host}/${secret}/${push_keys.public}`;
+  `${page}#pair/2/${host}/${secret}/${push_keys.public}`;
 
 /** Null unless the phone had the secret, and what it sent can be used. */
 export function readPairing(
@@ -106,7 +106,9 @@ export function readPairing(
     const bytes = Buffer.from(sealed, "base64url");
     const decipher = createDecipheriv(
       "aes-256-gcm",
-      derive(secret, "key"),
+      // An earlier version used "key", and connected the first phone. If one still
+      // runs, it can't open this.
+      derive(secret, "candidate"),
       bytes.subarray(0, IV_BYTES),
       { authTagLength: TAG_BYTES },
     );
