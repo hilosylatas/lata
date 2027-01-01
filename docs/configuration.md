@@ -40,7 +40,7 @@ Only the [scheduled export](scheduled-export.md) uses these:
 | `LATA_EXPORT_RETENTION_HOURS` | How long exported files are kept. Default `24`. |
 | `LATA_EXPORT_STATE_FILE` | Where the export keeps its cursor. Default `~/Library/Application Support/lata/export-state.json`. |
 
-Only [remote access through `hilo`](security.md#remote-access) uses these:
+Only [remote access through `hilo`](privacy-and-security.md#remote-access) uses these:
 
 | Variable | Purpose |
 | --- | --- |
@@ -95,7 +95,7 @@ Texts that need no approval are limited to `LATA_SEND_PER_HOUR`. After that, the
 
 ### Let cloud agents send
 
-Agents that connect through [`hilo`](https://github.com/hilosylatas/hilo) can send too, if you turn it on for them. Read [what that risks](security.md#remote-access) first.
+Agents that connect through [`hilo`](https://github.com/hilosylatas/hilo) can send too, if you turn it on for them. Read [what that risks](privacy-and-security.md#remote-access) first.
 
 1. In `hilo`'s LaunchAgent, add `LATA_SEND` with the value `on`. The other sending settings work there too, such as a lower `LATA_SEND_PER_HOUR`.
 2. [Load it again](https://github.com/hilosylatas/hilo/blob/main/docs/setup.md). Restarting `hilo` isn't enough for a changed setting.

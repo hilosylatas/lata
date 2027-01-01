@@ -1,5 +1,4 @@
-// Lists the glossary's terms and the texts in a language, for a fluent speaker to
-// check, as Markdown:
+// Lists the texts in a language for a fluent speaker to check, as Markdown:
 //   npm run translations -- es
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -29,37 +28,6 @@ try {
 const forms: string[] = new Intl.PluralRules(language).resolvedOptions()
   .pluralCategories;
 
-const glossary = readFileSync(
-  join(import.meta.dirname, "../docs/glossary.md"),
-  "utf8",
-);
-const terms: string[][] = [];
-let columns: string[] = [];
-for (const line of glossary.split("\n")) {
-  if (!line.startsWith("| ")) {
-    columns = [];
-    continue;
-  }
-  const cells = line.slice(2, -2).split(" | ");
-  if (columns.length === 0) {
-    columns = cells;
-    continue;
-  }
-  const term = cells[columns.indexOf(`\`${language}\``)];
-  if (!term || term === "---") continue;
-  const meaning = cells[columns.indexOf("What it means here")] ?? "";
-  terms.push([cells[0] ?? "", meaning, term]);
-}
-
-if (terms.length > 0) {
-  console.log("## Terms\n");
-  console.log("| English | What it means here | Translation |");
-  console.log("| --- | --- | --- |");
-  for (const term of terms) console.log(`| ${term.join(" | ")} |`);
-  console.log("");
-}
-
-console.log("## Texts\n");
 console.log("| Key | Where it appears | English | Translation |");
 console.log("| --- | --- | --- | --- |");
 for (const [file, english] of Object.entries(en as Texts)) {
