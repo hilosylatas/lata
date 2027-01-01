@@ -1,5 +1,6 @@
 import {
   createCipheriv,
+  createDecipheriv,
   createECDH,
   createHash,
   createHmac,
@@ -51,6 +52,39 @@ export function fakePhone() {
   return {
     credential,
     details,
+    /** What a notification says, which only this phone can read (RFC 8291). */
+    openPush(body: Uint8Array) {
+      const salt = body.subarray(0, 16);
+      const theirs = body.subarray(21, 86);
+      const derive = (
+        secret: Uint8Array,
+        from: Uint8Array,
+        info: string | Uint8Array,
+        length: number,
+      ) => Buffer.from(hkdfSync("sha256", secret, from, info, length));
+      const shared = derive(
+        ecdh.computeSecret(theirs),
+        Buffer.from(details.subscription.auth, "base64url"),
+        Buffer.concat([
+          Buffer.from("WebPush: info\0"),
+          ecdh.getPublicKey(),
+          theirs,
+        ]),
+        32,
+      );
+      const decipher = createDecipheriv(
+        "aes-128-gcm",
+        derive(shared, salt, "Content-Encoding: aes128gcm\0", 16),
+        derive(shared, salt, "Content-Encoding: nonce\0", 12),
+      );
+      decipher.setAuthTag(body.subarray(-16));
+      const text = Buffer.concat([
+        decipher.update(body.subarray(86, -16)),
+        decipher.final(),
+      ]);
+      // The last byte marks the end.
+      return JSON.parse(text.subarray(0, -1).toString());
+    },
     approve(batchId: string, changes: Changes = {}): string {
       const client = Buffer.from(
         JSON.stringify({

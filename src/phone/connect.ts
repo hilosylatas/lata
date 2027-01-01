@@ -58,6 +58,8 @@ export class Connecting {
   readonly #candidates = new Map<string, Candidate>();
   #wrong = 0;
   #isStopped = false;
+  /** The one that was connected until the user typed the code. */
+  #before: Phone | null = null;
   /** One whose address is gone, until that is saved. */
   #gone: Phone | null = null;
 
@@ -137,7 +139,9 @@ export class Connecting {
     if (!this.isWaiting()) return { result: "too_late" };
     for (const candidate of this.#candidates.values()) {
       if (candidate.code !== code) continue;
+      const before = this.#phones.paired();
       const phone = this.#phones.pair(candidate.phone);
+      if (phone) this.#before = before;
       return phone ? { result: "connected", phone } : { result: "too_late" };
     }
     this.#wrong += 1;
@@ -157,6 +161,46 @@ export class Connecting {
     } catch (error) {
       if (!(error instanceof LataError)) throw error;
     }
+  }
+
+  /**
+   * Tells the phones that got a code, so that they stop showing it, and the one
+   * that was connected before. If it doesn't arrive, the app gives up on a code by
+   * itself later. The phone that is connected now must not hear it, also if it was
+   * waiting with another passkey too.
+   */
+  async tellStopped(connected: Phone | null = null): Promise<void> {
+    // Each phone once. One that was connected before and also got a code hears
+    // that both are over. The keys count too, or someone who knows its address
+    // could wait with that and other keys, and it couldn't read what it gets.
+    const keyOf = ({ subscription }: Phone) => {
+      const { endpoint, p256dh, auth } = subscription;
+      return JSON.stringify([endpoint, p256dh, auth]);
+    };
+    const before = connected && this.#before;
+    const address = connected?.subscription.endpoint;
+    const others = new Map<string, Phone>();
+    const waiting = [...this.#candidates.values()].map(({ phone }) => phone);
+    for (const phone of [before, ...waiting]) {
+      if (!phone) continue;
+      if (phone.subscription.endpoint === address) continue;
+      others.set(keyOf(phone), phone);
+    }
+    await Promise.all(
+      [...others.values()].map((phone) =>
+        this.#push(phone, {
+          stopped: true,
+          pairing: phone.id,
+          // The user may have typed someone else's code, so the app warns.
+          ...(connected && { another: true }),
+          // Its hilo may have moved since, so the app can't tell by the host.
+          ...(before &&
+            phone.id !== before.id &&
+            keyOf(phone) === keyOf(before) && { connection: before.id }),
+          language: this.#language,
+        }),
+      ),
+    );
   }
 
   /** Two phones with the same code would leave it open which one is meant. */

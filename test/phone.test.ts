@@ -451,6 +451,109 @@ test("a code is worth nothing after 15 minutes, or once the user stops", (t) => 
   }
 });
 
+test("tells every phone that got a code that it stopped", async (t) => {
+  const { connect, scan, pushes, pending } = connecting(t);
+  const names = ["one", "two"];
+  for (const name of names) scan(phoneAt(name).details);
+  connect.sendCodes();
+  pushes.length = 0;
+  connect.stop();
+  await connect.tellStopped();
+  assert.deepEqual(
+    pushes,
+    names.map((name) => ({
+      endpoint: `https://web.push.apple.com/${name}`,
+      message: { stopped: true, pairing: pending.id, language: "en" },
+    })),
+  );
+});
+
+test("tells the phones that lost, but never the one that was connected", async (t) => {
+  const { connect, scan, pushes, codeOn, phones, pending } = connecting(t);
+  const [own, other] = [phoneAt("own"), phoneAt("other")];
+  // The same phone, with a passkey from an earlier try.
+  const { credential } = phoneAt("own").details;
+  scan({ ...own.details, credential });
+  scan(other.details);
+  scan(own.details);
+  connect.sendCodes();
+  assert.equal(connect.enter(codeOn(own.details) ?? "").result, "connected");
+  pushes.length = 0;
+  await connect.tellStopped(phones.paired());
+  assert.deepEqual(
+    pushes.map(({ endpoint, message }) => [endpoint, message]),
+    [
+      [
+        other.details.subscription.endpoint,
+        { stopped: true, pairing: pending.id, another: true, language: "en" },
+      ],
+    ],
+  );
+});
+
+test("tells the phone that was connected before, unless it is the same", async (t) => {
+  for (const kind of ["other", "same", "loses"]) {
+    const { connect, scan, pushes, codeOn, phones, pending } = connecting(t);
+    const old = pairedPhone(phones);
+    const before = phones.paired();
+    assert.ok(before);
+    phones.expect(pending);
+    const { details } = kind === "same" ? old : phoneAt("new");
+    scan(details);
+    if (kind === "loses") scan(old.details);
+    connect.sendCodes();
+    assert.equal(connect.enter(codeOn(details) ?? "").result, "connected");
+    pushes.length = 0;
+    await connect.tellStopped(phones.paired());
+    // Once, and about the latest that it took part in.
+    const pairing = kind === "loses" ? pending.id : before.id;
+    const told = {
+      endpoint: old.details.subscription.endpoint,
+      message: {
+        stopped: true,
+        pairing,
+        another: true,
+        ...(kind === "loses" && { connection: before.id }),
+        language: "en",
+      },
+    };
+    assert.deepEqual(pushes, kind === "same" ? [] : [told]);
+  }
+});
+
+test("a stranger with the old phone's address can't keep the warning from it", async (t) => {
+  const { connect, scan, pushes, codeOn, phones, pending } = connecting(t);
+  const old = pairedPhone(phones);
+  const before = phones.paired();
+  phones.expect(pending);
+  const [own, fake] = [phoneAt("new"), phoneAt("fake")];
+  const { endpoint } = old.details.subscription;
+  fake.details.subscription.endpoint = endpoint;
+  scan(fake.details);
+  scan(own.details);
+  connect.sendCodes();
+  connect.enter(codeOn(own.details) ?? "");
+  pushes.length = 0;
+  await connect.tellStopped(phones.paired());
+  const pairings = pushes.map(({ message }) => message.pairing);
+  assert.deepEqual(pairings, [before?.id, pending.id]);
+});
+
+test("a phone whose connection stays isn't told that the user stopped", async (t) => {
+  const { connect, scan, pushes, phones, pending } = connecting(t);
+  pairedPhone(phones);
+  phones.expect(pending);
+  scan(phoneAt("new").details);
+  connect.sendCodes();
+  pushes.length = 0;
+  connect.stop();
+  await connect.tellStopped();
+  assert.deepEqual(
+    pushes.map(({ endpoint }) => endpoint),
+    ["https://web.push.apple.com/new"],
+  );
+});
+
 test("a phone that asks again gets the same code, a few times", async (t) => {
   const { connect, scan, pushes, phones } = connecting(t, ["failed"]);
   const { details } = phoneAt("own");
