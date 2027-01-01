@@ -184,14 +184,8 @@ test("lists a translation for someone to check", () => {
   for (const language of languages) {
     const { status, stdout } = run(language);
     assert.equal(status, 0);
-    const [terms = "", texts = ""] = stdout.split("## Texts\n");
-    const rows = texts.trim().split("\n").length - 2;
+    const rows = stdout.trim().split("\n").length - 2;
     assert.equal(rows, flatten(read(language)).length, language);
-    // One from each of the glossary's tables. It has no column for English.
-    for (const term of ["approve", "connect, connection", "passkey"]) {
-      const isListed = terms.includes(`\n| ${term} | `);
-      assert.equal(isListed, language !== "en", `${language}: ${term}`);
-    }
     assert.doesNotMatch(stdout, /Missing/, language);
   }
   assert.equal(run("../en").status, 2);

@@ -1,6 +1,6 @@
 # Privacy and security
 
-This covers lata. For the relay, sign-in and the sandbox, see [hilo's Security doc](https://github.com/hilosylatas/hilo/blob/main/docs/security.md). For the reasoning, see [the design](design.md#security).
+This covers lata. For the relay, sign-in and the sandbox, see [hilo's Privacy and security doc](https://github.com/hilosylatas/hilo/blob/main/docs/privacy-and-security.md). For the reasoning, see [the design](design.md#security).
 
 ## Messages as instructions
 
@@ -69,4 +69,4 @@ If you [approve from your phone](configuration.md#approve-from-your-phone), the 
 
 ## Other programs on your Mac
 
-lata doesn't listen on a socket, so other programs can't connect to it. But folder access belongs to the app that launches lata, or to Node when hilo starts it, not to lata alone. Other programs running as you may be able to use that access to read your messages. See [hilo's Security doc](https://github.com/hilosylatas/hilo/blob/main/docs/security.md#other-programs-on-your-mac).
+lata doesn't listen on a socket, so other programs can't connect to it. But folder access belongs to the app that launches lata, or to Node when hilo starts it, not to lata alone. Other programs running as you may be able to use that access to read your messages. See [hilo's Privacy and security doc](https://github.com/hilosylatas/hilo/blob/main/docs/privacy-and-security.md#other-programs-on-your-mac).

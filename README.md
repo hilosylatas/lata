@@ -43,7 +43,7 @@ All three are open source, and you can self-host the whole stack. Details are in
 
 1. [Setup](docs/setup.md): install lata and connect an MCP client on your Mac.
 2. [Configuration](docs/configuration.md): choose what agents can read, and change settings.
-3. [Privacy and security](docs/security.md): what lata does and doesn't protect against.
+3. [Privacy and security](docs/privacy-and-security.md): what lata does and doesn't protect against.
 
 > [!WARNING]
 > - Every incoming text is untrusted input to an AI agent. Think about who can text you before you connect an agent that can act on what it reads.
@@ -51,7 +51,7 @@ All three are open source, and you can self-host the whole stack. Details are in
 
 ## Remote access
 
-[hilo](https://github.com/hilosylatas/hilo#readme) makes lata reachable by cloud agents. It starts lata itself, so follow [its setup](https://github.com/hilosylatas/hilo/blob/main/docs/setup.md), then [connect your agents](https://github.com/hilosylatas/hilo/blob/main/docs/connect-agents.md). Remote agents [get less than local ones](docs/security.md#remote-access).
+[hilo](https://github.com/hilosylatas/hilo#readme) makes lata reachable by cloud agents. It starts lata itself, so follow [its setup](https://github.com/hilosylatas/hilo/blob/main/docs/setup.md), then [connect your agents](https://github.com/hilosylatas/hilo/blob/main/docs/connect-agents.md). Remote agents [get less than local ones](docs/privacy-and-security.md#remote-access).
 
 ## Contributing
 

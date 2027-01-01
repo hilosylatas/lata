@@ -231,7 +231,7 @@ People have to understand what they approve, so lata shows it in their language:
 - **The language is the Mac's,** or the one in `LATA_LANGUAGE`. MCP has no way for a client to say which one it wants. lata reads the Mac's settings, because `LANG` isn't set when it runs in the background. If it has no translation for any of the user's languages, it uses English. It never shows Simplified Chinese to someone who reads Traditional.
 - **It isn't used to read phone numbers.** Someone in the US may read Spanish as it is written in Mexico, and the wrong country code could send a text to the wrong person.
 - **The app on the phone gets the language, not the texts.** Most of what the app says doesn't depend on anything from lata, such as that the Mac is offline or that a request was changed. If a request could bring its own wording, anyone could make a link that asks something else on that page. The language is in the encrypted request and in the notification, so hilo can't read or change it.
-- **A fluent speaker checks each language before lata uses it.** `npm run translations -- es` lists the glossary's terms, then the texts, with where each one appears. The [glossary](glossary.md) keeps the words the same across lata, hilo and the app.
+- **A fluent speaker checks each language before lata uses it.** `npm run translations -- es` lists the texts, with where each one appears. The [glossary](https://github.com/hilosylatas/.github/blob/main/docs/glossary.md) keeps the words the same across lata, hilo and the app.
 - Whole sentences are translated, with names and numbers put in by i18next, which also chooses the plural. A name can't bring in other text that way.
 
 ### Outbox
