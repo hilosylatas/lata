@@ -138,6 +138,15 @@ The app's settings show whose account the phone is connected to: the name, numbe
 
 You can disconnect the phone in the app's settings while the Mac is on and `hilo` is running. A phone that was connected before the app could do this needs `npm run phone -- test` first. One phone can be connected at a time, and connecting another replaces it. If you lose the phone, run `npm run phone -- remove`. Old passkeys stay in your password manager, but `lata` no longer accepts them.
 
+#### Another phone was connected
+
+When you connect a new phone, the one from before says **Your Mac connected another phone**. So does any other phone that was showing a code. If you didn't mean to connect that phone, do this on the Mac:
+
+1. Run `npm run phone -- remove`. That phone can't approve anything from then on. If no phone is connected any more, go on with the next step, because that phone may have approved something before.
+2. Run `npm run outbox -- stop`. It cancels every text that hasn't been sent yet, because that phone may have approved some.
+3. Run `npm run senders -- list` and `npm run recipients -- list`, and remove anyone you didn't allow. Removing the phone doesn't undo that. If you removed anyone, run `npm run outbox -- stop` again, because agents could text them until then.
+4. Connect your own phone again, with a new QR code.
+
 ### Allow a recipient
 
 To let agents text someone without asking you:

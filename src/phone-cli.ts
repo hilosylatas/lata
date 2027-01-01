@@ -52,6 +52,14 @@ async function sendTest(phone: Phone): Promise<PushResult> {
   return result;
 }
 
+/** The user shouldn't wait long for the phones to hear that it stopped. */
+const TELL_MS = 3000;
+const tellStopped = (connecting: Connecting, connected: Phone | null = null) =>
+  Promise.race([
+    connecting.tellStopped(connected),
+    new Promise((resolve) => setTimeout(resolve, TELL_MS)),
+  ]);
+
 const ANOTHER =
   "Another phone used this QR code too. Type only the code on your own phone.";
 /** What became of a code. */
@@ -65,11 +73,16 @@ const CODE_RESULTS = {
   too_often:
     "The phone has asked for its code too often, so lata won't send it again. Type the code if the phone shows it. Otherwise, press Ctrl-C and run this command again.",
 };
+/** Also if none was connected, because it may have disconnected itself. */
+const CLEAN_UP =
+  "What was approved on a phone before still counts. If it wasn't yours, or you lost it:\n1. To cancel all texts that haven't been sent yet, run npm run outbox -- stop.\n2. To check who is allowed, run npm run senders -- list and npm run recipients -- list. If you remove anyone, run npm run outbox -- stop again.";
 const UNDO = "To undo that, run npm run phone -- remove.";
 const NO_TEST =
   "The phone may not know yet that it is connected, and may still show the code. To tell it, run npm run phone -- test.";
 
 const NOTHING = "Nothing changed.";
+const REPLACES =
+  "A phone is connected already. It stays connected until you type a code here. Then the phone that shows that code replaces it.";
 /** With a new push key, a phone has to give up its address to connect again. */
 const NEW_KEY =
   "This QR code replaces the key for notifications. If you scan it with the phone that is connected now, finish connecting, or that phone may stop getting notifications.";
@@ -83,7 +96,8 @@ async function connect(host: string): Promise<void> {
   }
   const current = phones.paired();
   const kept = phones.keysToKeep();
-  const isRisky = current !== null && !current.is_gone && kept === null;
+  const isConnected = current !== null && !current.is_gone;
+  const isRisky = isConnected && kept === null;
   const pending = newPairing(
     { page: config.approvalPage, host: parseHost(host) },
     Date.now(),
@@ -102,21 +116,31 @@ async function connect(host: string): Promise<void> {
   console.log(
     "The phone then shows a code to type here. The QR code works for 15 minutes. hilo must be running.\n\nWaiting for the phone. Press Ctrl-C to stop.",
   );
+  if (isConnected) console.log(`\n${REPLACES}`);
   if (isRisky) console.log(`\n${NEW_KEY}`);
   const phone = await askForCode(connecting, isRisky ? MAY_BE_SILENT : NOTHING);
+  let isStopped = false;
+  // First, so that Ctrl-C can't end this before the rest has begun, which can
+  // take a while. The other phones still have to hear of this, most of all if the
+  // user typed the wrong code.
+  process.once("SIGINT", async () => {
+    isStopped = true;
+    process.exitCode = 1;
+    console.log(`\nStopped, but the phone is connected. ${UNDO}\n${NO_TEST}`);
+    await telling;
+    process.exit();
+  });
   console.log("Connected. lata now asks you on this phone.");
+  const telling = tellStopped(connecting, phone);
   // Only the test tells the phone.
   let result: PushResult | null = null;
-  // It can take a while without a good connection.
-  process.once("SIGINT", () => {
-    console.log(`\nStopped, but the phone is connected. ${UNDO}\n${NO_TEST}`);
-    process.exit(1);
-  });
   try {
     result = await sendTest(phone);
   } finally {
+    await telling;
     // One that is gone can't get another test either, and has to connect again.
-    if (result !== "sent" && result !== "gone") console.log(NO_TEST);
+    const isKnown = result === "sent" || result === "gone";
+    if (!isKnown && !isStopped) console.log(NO_TEST);
   }
 }
 
@@ -137,6 +161,7 @@ async function askForCode(
   let phone: Phone | null = null;
   let isWrong = false;
   let isOver = false;
+  let isCancelled = false;
   let failure: unknown = null;
   /** Keeps what the user has typed so far. */
   const say = (text: string) => {
@@ -146,13 +171,15 @@ async function askForCode(
     if (isAsking) input.prompt(true);
   };
   const stop = () => {
-    connecting.stop();
+    if (isOver) return;
+    isOver = true;
+    isCancelled = true;
+    if (!phone) connecting.stop();
     console.log(
       phone
         ? `\nStopped, but the phone is connected. ${UNDO}\n${NO_TEST}`
         : `\nStopped. ${unfinished}`,
     );
-    process.exit(1);
   };
   // The first is Ctrl-C while it reads what the user types, and the second
   // Ctrl-D.
@@ -200,8 +227,10 @@ async function askForCode(
   process.off("SIGINT", stop);
   input.off("close", stop);
   input.close();
-  if (phone) return phone;
-  connecting.stop();
+  if (phone && !isCancelled) return phone;
+  if (!phone) connecting.stop();
+  await tellStopped(connecting, phone);
+  if (isCancelled) process.exit(1);
   if (failure) throw failure;
   throw new LataError(
     isWrong
@@ -230,7 +259,9 @@ async function run([command, host, ...rest]: string[]): Promise<boolean> {
     );
   } else if (command === "test") await sendTest(paired());
   else if (command === "remove") {
-    console.log(phones.remove() ? "Removed." : "No phone was connected.");
+    console.log(
+      `${phones.remove() ? "Removed." : "No phone was connected."} ${CLEAN_UP}`,
+    );
   } else return false;
   return true;
 }
