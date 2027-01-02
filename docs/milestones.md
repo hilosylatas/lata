@@ -174,3 +174,15 @@ When approving a single text in the [app](design.md#allow-a-recipient-while-appr
 - [x] Live test with a person and a group
 
 **Done when:** the user checks the box while approving a text on the phone, and the next text to that person goes out without approval.
+
+### 4g. Alert on unexpected certificates
+
+hilo [checks public logs](https://github.com/hilosylatas/hilo/issues/2) for certificates that the Mac didn't request. The user gets a warning, and can [pause remote access](design.md#pausing-remote-access) at once.
+
+- [x] Remote access is off unless a valid file says that it is on
+- [x] Pause from a dialog on the Mac, or with a command
+- [x] Only hilo's command resumes, after it has checked the certificates
+- [ ] Notify the connected phone too, with a button that pauses
+- [ ] Live test: a certificate that hilo doesn't recognize, pausing from the phone, and resuming on the Mac
+
+**Done when:** the user is away from the Mac, hears of an unexpected certificate, and pauses remote access from the phone.

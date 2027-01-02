@@ -3,6 +3,15 @@
     "alsoAllows_one": "Approving this also lets AI agents send {{count}} more text without asking you.",
     "alsoAllows_other": "Approving this also lets AI agents send {{count}} more texts without asking you."
   },
+  "certificate-alert": {
+    "close": "OK",
+    "failed": "Access could not be paused. Run this in the lata folder: {{command}}",
+    "message": "hilo found a certificate that this Mac didn't request. Someone may be able to intercept what AI agents read and send.\n\nIf you pause access, AI agents can't read or send texts through hilo until you turn it on again on this Mac. Texts that they asked to send, and that haven't gone out yet, are cancelled.\n\nTo see the certificate, run this in the hilo folder: {{command}}",
+    "notCancelled": "Texts that AI agents already asked to send may still go out. To cancel them, run this in the lata folder: {{command}}",
+    "notNow": "Not now",
+    "pause": "Pause access",
+    "paused": "Access is paused. To see the certificate and what to do about it, run this in the hilo folder: {{certificates}}\n\nTo turn access on again after that, run this in the same folder: {{resume}}"
+  },
   "outbox-cli": {
     "approved": "Approved. It goes out while lata is running with sending on.",
     "confirm": "Type {{answer}} to send:",

@@ -5,7 +5,6 @@
 //
 // The process that sends these requests is exposed to strangers. Someone who
 // broke into it could send anything, so every limit is enforced here.
-import { existsSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type {
@@ -13,8 +12,11 @@ import type {
   JSONRPCMessage,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { ACCESS_IS_OFF, HOW_TO_RESUME, RemoteAccess } from "./access.ts";
+import { CertificateAlert } from "./certificate-alert.ts";
 import { loadConfig } from "./config.ts";
 import { createContext } from "./context.ts";
+import { showDialog } from "./dialog.ts";
 import { LataError } from "./errors.ts";
 import { finisher } from "./finish.ts";
 import { takeAnswer, tellProgress } from "./phone/answer.ts";
@@ -39,6 +41,8 @@ const LOOKUPS_PER_MINUTE = 20;
 const ANSWERS_PER_MINUTE = 10;
 /** The app asks every 4 seconds while it shows how sending goes. */
 const PROGRESS_PER_MINUTE = 30;
+/** hilo sends one after a check, which it makes every few hours. */
+const ALERTS_PER_MINUTE = 5;
 /** An answer is a few keys and signatures. */
 const MAX_ANSWER_LENGTH = 16 * 1024;
 /** Far more than any real request needs. */
@@ -69,6 +73,33 @@ if (config.allowChats.length === 0 && !config.allowAllChats) {
   fail("list the chats to share in LATA_ALLOW_CHATS, or set it to all.");
 }
 
+const access = new RemoteAccess(config.accessPath, config.remoteHost);
+
+/** What an agent should know about a call that did nothing. */
+function adviceFor(tool: unknown): string {
+  const isIn = (inputs: object) =>
+    typeof tool === "string" && Object.hasOwn(inputs, tool);
+  if (isIn(SENDER_INPUTS)) return "The user was not asked by this call.";
+  if (isIn(SEND_INPUTS)) {
+    return "Nothing was sent or cancelled by this call. To repeat a send, use the same request_id.";
+  }
+  return "Use the same cursor then. No messages were skipped.";
+}
+
+/** As below, for calls while access is off. */
+let isOffLogged = false;
+
+/** Returns the reason to refuse a call if access is off. */
+function checkAccess(tool: unknown): string | null {
+  if (access.isOn()) {
+    isOffLogged = false;
+    return null;
+  }
+  if (!isOffLogged) log("remote access is off; refusing calls");
+  isOffLogged = true;
+  return `${ACCESS_IS_OFF} ${adviceFor(tool)}`;
+}
+
 /** When each call in the last hour was made. */
 let calls: number[] = [];
 /** Logged once until a call is accepted, or refusals could fill the disk. */
@@ -85,15 +116,7 @@ function countCall(tool: unknown): string | null {
     const minutes = Math.ceil((first + HOUR_MS - now) / 60_000);
     if (!refusing) log("too many calls; refusing more for now");
     refusing = true;
-    const isIn = (inputs: object) =>
-      typeof tool === "string" && Object.hasOwn(inputs, tool);
-    let advice = "Use the same cursor then. No messages were skipped.";
-    if (isIn(SENDER_INPUTS)) advice = "The user was not asked by this call.";
-    if (isIn(SEND_INPUTS)) {
-      advice =
-        "Nothing was sent or cancelled by this call. To repeat a send, use the same request_id.";
-    }
-    return `Too many calls. Try again in ${minutes} minutes. ${advice}`;
+    return `Too many calls. Try again in ${minutes} minutes. ${adviceFor(tool)}`;
   }
   refusing = false;
   calls.push(now);
@@ -101,12 +124,13 @@ function countCall(tool: unknown): string | null {
 }
 
 /**
- * A request that strangers can cause. Each kind has a limit of its own, or they
- * could use up the agents' calls, or keep the user's answer from arriving.
+ * A request that isn't an agent's call. Strangers can cause most of them. Each
+ * kind has a limit of its own, or they could use up the agents' calls, or keep
+ * the user's answer from arriving.
  */
-class PublicMethod {
+class OtherMethod {
   readonly name: string;
-  /** Tells the page to try again soon, not that the batch is gone. */
+  /** For most, tells the page to try again soon, not that the batch is gone. */
   readonly tryAgain: Record<string, unknown>;
   readonly #perMinute: number;
   /** When each one in the last minute arrived. */
@@ -150,16 +174,19 @@ class PublicMethod {
   }
 }
 
-const lookups = new PublicMethod("approval/get", LOOKUPS_PER_MINUTE, {
+const lookups = new OtherMethod("approval/get", LOOKUPS_PER_MINUTE, {
   sealed: null,
   try_again: true,
 });
-const answers = new PublicMethod("approval/answer", ANSWERS_PER_MINUTE, {
+const answers = new OtherMethod("approval/answer", ANSWERS_PER_MINUTE, {
   result: "try_again",
 });
 /** Apart from answers, because the app asks all the time. */
-const progress = new PublicMethod("approval/progress", PROGRESS_PER_MINUTE, {
+const progress = new OtherMethod("approval/progress", PROGRESS_PER_MINUTE, {
   result: "try_again",
+});
+const alerts = new OtherMethod("certificates/alert", ALERTS_PER_MINUTE, {
+  alerted: false,
 });
 
 const inputs = new Map<unknown, z.ZodType>(
@@ -201,7 +228,7 @@ registerReadTools(server, context, {
 const { outbox, phones, recipients, service, senderRequests } = createSends(
   config,
   context,
-  { isRemote: true },
+  { isRemote: true, check: () => access.check() },
 );
 
 /** Runs a call that asks the user, or sends. `describe` is for the log. */
@@ -252,6 +279,32 @@ function describeSend({ state, reason, approval_push, counts }: SendStatus) {
   return `${state}${why}, ${each.join(", ")}${push}`;
 }
 
+function logCancelled(what: string, count: number): void {
+  if (count > 0) log(`${what} is off, so ${count} texts were cancelled`);
+}
+const cancelOld = () => {
+  const count = access.cancelOld((keep) => outbox.cancelRemote(keep));
+  if (access.isOn()) {
+    if (count > 0)
+      log(`remote access was off, so ${count} texts were cancelled`);
+  } else logCancelled("remote access", count);
+};
+
+if (!access.isOn()) {
+  log(
+    config.remoteHost === null
+      ? "remote access is off, because this hilo doesn't say which hostname it serves. Update hilo."
+      : `remote access is off for ${config.remoteHost}. ${HOW_TO_RESUME}`,
+  );
+}
+// Otherwise a client on the Mac could still send what is left.
+try {
+  cancelOld();
+  if (!config.sendEnabled) logCancelled("sending", outbox.cancelRemoteTexts());
+} catch (error) {
+  log(`could not cancel what is left to send (${(error as Error).name})`);
+}
+
 let worker: SendWorker | null = null;
 if (config.sendEnabled) {
   registerSendTools(server, service, {
@@ -276,20 +329,14 @@ if (config.sendEnabled) {
       config,
       log,
       isMain: true,
+      access: () => access.id(),
+      prepare: cancelOld,
     });
     worker.start(process.stdin);
   } else {
     // Another database can't show what was sent. This also means that tests
     // can never text anyone.
     log("not sending, because LATA_CHAT_DB is another database");
-  }
-} else if (existsSync(config.outboxPath)) {
-  // Otherwise a client on the Mac could still send what is left.
-  try {
-    const count = outbox.cancelRemote();
-    if (count > 0) log(`sending is off, so ${count} texts were cancelled`);
-  } catch (error) {
-    log(`could not cancel what is left to send (${(error as Error).name})`);
   }
 }
 
@@ -330,9 +377,17 @@ server.server.setRequestHandler(
       const { senders } = context;
       const sources = { outbox, phones, senders, recipients };
       let isDisconnect = false;
-      const answer = takeAnswer(sources, params.id, params.answer, () => {
-        isDisconnect = true;
-      });
+      const answer = takeAnswer(
+        sources,
+        params.id,
+        params.answer,
+        () => {
+          isDisconnect = true;
+        },
+        // A cloud agent's request may still be on the phone. If sending is off,
+        // no worker has cancelled it.
+        cancelOld,
+      );
       // Always a line of its own, because it is why the phone isn't asked any
       // more. It can happen only once for each time a phone is connected.
       if (isDisconnect) log("the phone disconnected itself");
@@ -367,6 +422,33 @@ server.server.setRequestHandler(
   },
 );
 
+// hilo found a certificate that this Mac didn't request. It says nothing else, so
+// that it can't choose what the user reads.
+const certificateAlert = new CertificateAlert({
+  access,
+  cancelRemote: () => outbox.cancelRemote(),
+  // So that tests can never open one.
+  show: config.isOwnChatDb ? showDialog : null,
+  texts: context.texts,
+  log,
+});
+certificateAlert
+  .reopen()
+  .catch(() => log("could not show the last alert again"));
+server.server.setRequestHandler(
+  z.object({ method: z.literal("certificates/alert") }),
+  async () => {
+    try {
+      const outcome = await certificateAlert.alert();
+      alerts.log(outcome);
+      return { alerted: outcome === "shown" || outcome === "already open" };
+    } catch (error) {
+      alerts.log(`failed (${(error as Error).name})`);
+      return alerts.tryAgain;
+    }
+  },
+);
+
 // Lets the worker finish the text that it is sending, if that is quick. The next
 // lata finds out what became of it, but can't tell if Messages never got it.
 const finish = finisher(() => worker?.stop(), FINISH_MS);
@@ -394,7 +476,7 @@ transport.onmessage = (message: JSONRPCMessage) => {
   if (!("method" in message)) return;
   // Otherwise a call could be cancelled before it is logged.
   if (message.method === "notifications/cancelled") return;
-  for (const method of [lookups, answers, progress]) {
+  for (const method of [lookups, answers, progress, alerts]) {
     if (message.method !== method.name || !("id" in message)) continue;
     if (method.count()) continue;
     const { id } = message;
@@ -405,7 +487,8 @@ transport.onmessage = (message: JSONRPCMessage) => {
     receive?.(message);
     return;
   }
-  const refusal = countCall(message.params?.name);
+  const tool = message.params?.name;
+  const refusal = checkAccess(tool) ?? countCall(tool);
   if (refusal !== null) {
     const content = [{ type: "text", text: refusal }];
     const result = { isError: true, content };

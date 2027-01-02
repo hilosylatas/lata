@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { RemoteAccess } from "./access.ts";
 import { loadConfig } from "./config.ts";
 import { createContext } from "./context.ts";
 import { LataError } from "./errors.ts";
@@ -198,11 +199,13 @@ if (config.sendEnabled) {
     ask: (preview) => confirmSend(preview, service.canAskOnPhone()),
   });
   if (config.isOwnChatDb) {
+    const access = new RemoteAccess(config.accessPath, null);
     new SendWorker({
       outbox,
       chatDb: context.chatDb,
       send: sendWithMessages,
       config,
+      access: () => access.idForAny(),
     }).start(process.stdin);
   } else {
     // Another database can't show what was sent. This also means that tests

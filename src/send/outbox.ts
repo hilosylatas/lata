@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, mkdirSync, openSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { appleTimeToIso, msToAppleTime } from "../decode/timestamp.ts";
@@ -80,6 +80,9 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS remote (
     request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS remote_access (
+    request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE,
+    access TEXT NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS reply (
     request_id TEXT PRIMARY KEY REFERENCES request (id) ON DELETE CASCADE,
     message TEXT NOT NULL, message_row INTEGER, since TEXT NOT NULL,
@@ -93,6 +96,10 @@ const SCHEMA = `
     state TEXT NOT NULL, asked_at INTEGER NOT NULL, stamp INTEGER NOT NULL,
     is_remote INTEGER NOT NULL, expires_at INTEGER NOT NULL,
     answered_at INTEGER) STRICT;
+  CREATE TABLE IF NOT EXISTS asked_access (
+    sealed_id TEXT PRIMARY KEY REFERENCES asked_sender (sealed_id)
+      ON DELETE CASCADE,
+    access TEXT NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS sender (
     id INTEGER PRIMARY KEY CHECK (id = 1), owner TEXT NOT NULL,
     is_main INTEGER NOT NULL, touched_at INTEGER NOT NULL) STRICT;
@@ -307,6 +314,9 @@ export class Outbox {
    * A remote request can't find, replace or learn about one from the Mac.
    * `answers` is the message that a reply is to. Each gets only one.
    * `fingerprint` is what a repeated call must match.
+   * `check` throws if requests aren't allowed any more, and returns the ID of the
+   * access that a remote one uses. It runs under the lock, so that once they
+   * aren't allowed, cancelling finds everything that was added.
    */
   add(options: {
     key: string;
@@ -317,6 +327,7 @@ export class Outbox {
     replaces?: string | undefined;
     isRemote?: boolean;
     answers?: Unanswered | null;
+    check?: (() => string) | undefined;
   }): { id: string; isNew: boolean } {
     const { items, isFree, freePerHour, replaces, isRemote = false } = options;
     const { answers = null } = options;
@@ -325,6 +336,7 @@ export class Outbox {
       options.fingerprint ??
       hash(items.map(({ target, text }) => [target.kind, idOf(target), text]));
     return this.#change((db) => {
+      const access = options.check?.() ?? "";
       this.#expire(db);
       const now = this.#now();
       const existing = this.#find(db, key, fingerprint);
@@ -377,7 +389,10 @@ export class Outbox {
         if (members)
           remember.run(item.lastInsertRowid, JSON.stringify(members));
       }
-      if (isRemote) db.prepare("INSERT INTO remote VALUES (?)").run(id);
+      if (isRemote) {
+        db.prepare("INSERT INTO remote VALUES (?)").run(id);
+        db.prepare("INSERT INTO remote_access VALUES (?, ?)").run(id, access);
+      }
       if (answers) {
         db.prepare("INSERT INTO reply VALUES (?, ?, ?, ?, ?)").run(
           id,
@@ -761,7 +776,8 @@ export class Outbox {
    * send. If they were asked already, it returns that instead, and "too_often"
    * if there have been too many. Only one thing can wait for the user at a time,
    * so this throws if something else does. A sender that `isKnown` accepts
-   * doesn't count, because the user added them some other way.
+   * doesn't count, because the user added them some other way. `check` is as for
+   * `add`.
    */
   startSenderPush(
     {
@@ -769,15 +785,18 @@ export class Outbox {
       phone,
       isRemote,
       isKnown,
+      check,
     }: {
       sender: string;
       phone: string;
       isRemote: boolean;
       isKnown: (sender: string) => boolean;
+      check?: (() => string) | undefined;
     },
     write: (expiresAt: number) => Written,
   ): { sealed: Sealed; at: number } | AskedSender | "too_often" {
     return this.#change((db) => {
+      const access = check?.() ?? "";
       this.#expire(db);
       const asked = this.#visibleSender(db, sender, phone, isRemote);
       if (asked) return asked;
@@ -803,6 +822,10 @@ export class Outbox {
         at,
         isRemote ? 1 : 0,
         expiresAt,
+      );
+      db.prepare("INSERT INTO asked_access VALUES (?, ?)").run(
+        sealed.id,
+        access,
       );
       return { sealed, at };
     });
@@ -861,7 +884,7 @@ export class Outbox {
         )
         .all(sealedId);
       for (const { sender } of others) {
-        this.#closeSenders(db, "replaced", sender as string);
+        this.#closeSenders(db, "replaced", { sender: sender as string });
       }
     });
   }
@@ -906,11 +929,9 @@ export class Outbox {
       if (!row) return false;
       const sender = row.sender as string;
       if (action === "approve") allow(sender);
-      this.#closeSenders(
-        db,
-        action === "approve" ? "allowed" : "declined",
+      this.#closeSenders(db, action === "approve" ? "allowed" : "declined", {
         sender,
-      );
+      });
       return true;
     });
   }
@@ -933,7 +954,7 @@ export class Outbox {
   /** The user allowed a sender on the Mac, whatever they said before. */
   settleSender(sender: string): void {
     this.#change((db) => {
-      this.#closeSenders(db, "allowed", sender);
+      this.#closeSenders(db, "allowed", { sender });
       db.prepare(
         "DELETE FROM asked_sender WHERE sender = ? AND answer = 'declined'",
       ).run(sender);
@@ -944,14 +965,25 @@ export class Outbox {
   #closeSenders(
     db: DatabaseSync,
     answer: "allowed" | "declined" | "replaced" | "cancelled",
-    sender: string | null = null,
+    {
+      sender = null,
+      onlyRemote = false,
+      keep = null,
+    }: {
+      sender?: string | null;
+      onlyRemote?: boolean;
+      keep?: string | null;
+    } = {},
   ): void {
     // The rest of the row still counts toward the hourly limit.
     db.prepare(
-      `UPDATE asked_sender SET answer = ?, answered_at = ?, sealed = NULL,
+      `UPDATE asked_sender SET answer = ?1, answered_at = ?2, sealed = NULL,
          cancel_proof = NULL, result_key = NULL
-       WHERE answer = 'waiting' AND sender = coalesce(?, sender)`,
-    ).run(answer, this.#now(), sender);
+       WHERE answer = 'waiting' AND sender = coalesce(?3, sender)
+         AND (?4 = 0 OR (is_remote = 1 AND (?5 IS NULL OR ?5 IS NOT (
+           SELECT access FROM asked_access a
+           WHERE a.sealed_id = asked_sender.sealed_id))))`,
+    ).run(answer, this.#now(), sender, onlyRemote ? 1 : 0, keep);
   }
 
   /** An open request that the user was sent a notification about. */
@@ -1110,14 +1142,34 @@ export class Outbox {
     return this.#change((db) => this.#cancel(db, id));
   }
 
-  /** Cancels what came through hilo. Returns how many texts. */
-  cancelRemote(): number {
-    return this.#change((db) =>
-      db
-        .prepare("SELECT request_id AS id FROM remote")
-        .all()
-        .reduce((sum, { id }) => sum + this.#cancel(db, id as string), 0),
-    );
+  /**
+   * Cancels all that came through hilo, except with the access that has the ID
+   * `keep`. Returns how many texts.
+   */
+  cancelRemote(keep: string | null = null): number {
+    if (!this.#db && !existsSync(this.#path)) return 0;
+    return this.#change((db) => {
+      this.#closeSenders(db, "cancelled", { onlyRemote: true, keep });
+      return this.#cancelRemoteTexts(db, keep);
+    });
+  }
+
+  /** The same, but the user can still answer about a sender. */
+  cancelRemoteTexts(): number {
+    if (!this.#db && !existsSync(this.#path)) return 0;
+    return this.#change((db) => this.#cancelRemoteTexts(db, null));
+  }
+
+  #cancelRemoteTexts(db: DatabaseSync, keep: string | null): number {
+    return db
+      .prepare(
+        // One from an earlier version has no access, so NULL.
+        `SELECT request_id AS id FROM remote
+         LEFT JOIN remote_access USING (request_id)
+         WHERE ?1 IS NULL OR access IS NOT ?1`,
+      )
+      .all(keep)
+      .reduce((sum, { id }) => sum + this.#cancel(db, id as string), 0);
   }
 
   #cancel(db: DatabaseSync, id: string | null): number {
@@ -1231,7 +1283,12 @@ export class Outbox {
    * of batches. A request can have only so many texts without a result yet, so
    * that a batch can't run far ahead of its failures.
    */
-  claim(owner: string, gapMs: number, maxUnsettled: number): Item | null {
+  claim(
+    owner: string,
+    gapMs: number,
+    maxUnsettled: number,
+    access: string | null = null,
+  ): Item | null {
     return this.#change((db) => {
       const now = this.#now();
       this.#expire(db);
@@ -1246,6 +1303,8 @@ export class Outbox {
            WHERE i.state = 'queued' AND r.waiting IS NULL AND r.paused IS NULL
              AND (SELECT count(*) FROM item WHERE request_id = r.id
                   AND state = 'sending') < ?
+             AND (r.id NOT IN (SELECT request_id FROM remote) OR ? = (
+               SELECT access FROM remote_access WHERE request_id = r.id))
              -- Otherwise one message could count as the result of both.
              AND NOT EXISTS (
                SELECT 1 FROM item same WHERE same.state = 'sending'
@@ -1255,7 +1314,7 @@ export class Outbox {
              r.created_at, i.id
            LIMIT 1`,
         )
-        .get(maxUnsettled) as Row | undefined;
+        .get(maxUnsettled, access) as Row | undefined;
       if (!row) return null;
       db.prepare(
         `UPDATE item SET state = 'sending', owner = ?, touched_at = ?,

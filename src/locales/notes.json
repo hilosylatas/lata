@@ -2,6 +2,15 @@
   "approval": {
     "alsoAllows": "Two places: below the question whether to send, and in the terminal below the number of texts, with no question above it. It has to work in both. The user has reached the hourly limit of texts that agents can send without approval. Saying yes sends what is shown, and also lets agents send this many more without asking."
   },
+  "certificate-alert": {
+    "close": "The button that closes the dialog after the user paused access, or tried to. Use the Mac's own word.",
+    "failed": "In a dialog on the Mac, after the user chose to pause access and it didn't work. Agents still have access, so it must not sound as if it worked. {{command}} is a command.",
+    "message": "A warning in a dialog on the Mac. hilo checks public records of certificates, which prove that a server is the real one. One that the Mac didn't ask for could let someone read the connection between agents and the Mac, but it can also be harmless, so “may” matters. “Access” is the access of agents that connect over the internet. {{command}} is a command.",
+    "notCancelled": "Follows “paused” if lata couldn't cancel the texts that agents already asked to send. {{command}} is a command.",
+    "notNow": "A button in that warning. It closes the dialog and changes nothing. The same warning can come back the next day.",
+    "pause": "The other button. It stops agents that connect over the internet, until the user turns their access on again on the Mac. Not “revoke”, because the agents keep their connection. In French, “mettre en pause”, as in the glossary.",
+    "paused": "In a dialog on the Mac, once access is paused. {{certificates}} and {{resume}} are commands."
+  },
   "outbox-cli": {
     "approved": "In the terminal, after the user approved. \"Sending\" is a setting of lata that can be on or off.",
     "confirm": "In the terminal, below the texts. The user types the word in {{answer}}, which is \"yes\" in every language, and presses Return.",

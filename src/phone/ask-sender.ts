@@ -25,6 +25,7 @@ export class SenderRequests {
   readonly #push: SendPush;
   /** Null for clients on the Mac, which can ask about anyone. */
   readonly #historyDays: number | null;
+  readonly #check: (() => string) | undefined;
 
   constructor(options: {
     context: ToolContext;
@@ -32,12 +33,15 @@ export class SenderRequests {
     phones: PhoneStore;
     push: SendPush;
     historyDays: number | null;
+    /** Throws if the user may not be asked now. */
+    check?: (() => string) | undefined;
   }) {
     this.#context = options.context;
     this.#outbox = options.outbox;
     this.#phones = options.phones;
     this.#push = options.push;
     this.#historyDays = options.historyDays;
+    this.#check = options.check;
   }
 
   /**
@@ -117,6 +121,7 @@ export class SenderRequests {
         phone: credential,
         isRemote: this.#historyDays !== null,
         isKnown: (other) => this.isKnown(other) === true,
+        check: this.#check,
       },
       (expiresAt) => {
         const sealed = seal({

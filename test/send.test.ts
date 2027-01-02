@@ -140,6 +140,7 @@ function setUp(t: TestContext, env: Record<string, string> = {}) {
     chatDb = context.chatDb,
   ) => {
     const worker = new SendWorker({
+      access: () => null,
       outbox: using,
       chatDb,
       send,
@@ -1689,6 +1690,7 @@ test("logs what became of each text, without what it said", async (t) => {
   const lines: string[] = [];
   let count = 0;
   const worker = new SendWorker({
+    access: () => null,
     outbox,
     chatDb: context.chatDb,
     send: async ({ text, service }) => {
@@ -1771,6 +1773,7 @@ function startWorker(
   options: Partial<ConstructorParameters<typeof SendWorker>[0]>,
 ) {
   const worker = new SendWorker({
+    access: () => null,
     outbox,
     chatDb: context.chatDb,
     send: async () => assert.fail("Not this one's job"),

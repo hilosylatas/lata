@@ -46,6 +46,25 @@ Only [remote access through `hilo`](privacy-and-security.md#remote-access) uses 
 | --- | --- |
 | `LATA_REMOTE_HISTORY_DAYS` | How many days back agents can read, as a whole number up to `36500`. Default `7`. |
 | `LATA_REMOTE_CALLS_PER_HOUR` | How many tool calls agents can make in an hour. Default `120`. |
+| `LATA_REMOTE_HOST` | The hostname that `hilo` serves. `hilo` sets this itself. |
+
+## Turn remote access on or off
+
+Agents that connect through [`hilo`](https://github.com/hilosylatas/hilo) can use `lata` only while remote access is on. It is off until you turn it on, in the `hilo` folder:
+
+```sh
+npm run access -- resume
+```
+
+It applies only to the hostname in `HILO_HOST`, and ends access through any other. That command first [checks for certificates](https://github.com/hilosylatas/hilo/blob/main/docs/privacy-and-security.md#checking-for-other-certificates) that someone could use to intercept the connection. To pause access, run this in the `lata` folder:
+
+```sh
+npm run remote -- pause    # also: status
+```
+
+Agents are then refused at once, and what they asked to send and hasn't gone out is cancelled. So are their requests to [allow a sender](#allow-a-sender). They stay connected to `hilo`, so they can go on once you resume. It doesn't affect agents on the Mac. Both commands show which file they changed. `pause` cancels texts in the outbox that it shows. `hilo`'s `lata` also checks before each text that it sends and each answer from your phone, and cancels what is left in its own outbox, so it doesn't matter if only `hilo` has `LATA_OUTBOX_FILE`. If you set `LATA_CHAT_DB` for `hilo`, set it for them too, or they change the file of another `lata`. To end their access instead, [revoke it in `hilo`](https://github.com/hilosylatas/hilo/blob/main/docs/connect-agents.md).
+
+If `hilo` finds a certificate that your Mac didn't request, `lata` shows a warning on the Mac with a **Pause access** button, at most three times a day.
 
 ## Choose chats
 

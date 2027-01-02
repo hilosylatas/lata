@@ -77,6 +77,7 @@ export class SendService {
   readonly #phones: PhoneStore;
   readonly #push: SendPush;
   readonly #isRemote: boolean;
+  readonly #check: (() => string) | undefined;
 
   constructor(options: {
     outbox: Outbox;
@@ -87,6 +88,8 @@ export class SendService {
     push: SendPush;
     /** Serves only requests that came through hilo, and marks new ones so. */
     isRemote?: boolean;
+    /** Throws if nothing may be added now. */
+    check?: (() => string) | undefined;
   }) {
     this.#outbox = options.outbox;
     this.#policy = options.policy;
@@ -95,6 +98,7 @@ export class SendService {
     this.#phones = options.phones;
     this.#push = options.push;
     this.#isRemote = options.isRemote ?? false;
+    this.#check = options.check;
   }
 
   /** Someone remote can't tell a request from the Mac from one that is missing. */
@@ -175,6 +179,7 @@ export class SendService {
       freePerHour: this.#config.sendPerHour,
       replaces,
       isRemote: this.#isRemote,
+      check: this.#check,
     });
   }
 

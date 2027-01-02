@@ -33,6 +33,8 @@ export interface Config {
   exportRetentionHours: number;
   /** How many days back remote requests can read. */
   remoteHistoryDays: number;
+  /** The hostname that hilo serves. Null if hilo didn't say. */
+  remoteHost: string | null;
   /** How many tool calls remote requests can make in any hour. */
   remoteCallsPerHour: number;
   /** Whether agents can send at all. */
@@ -57,6 +59,8 @@ export interface Config {
   outboxPath: string;
   /** Where the phone that approves sends is saved. */
   phonePath: string;
+  /** Where it is saved whether agents that connect through hilo have access. */
+  accessPath: string;
   /** Where people whom agents can text without approval are saved. */
   allowedRecipientsPath: string;
 }
@@ -202,6 +206,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       env.LATA_EXPORT_STATE_FILE || join(settings, "export-state.json"),
     exportRetentionHours: positive(env, "LATA_EXPORT_RETENTION_HOURS", 24),
     remoteHistoryDays: whole(env, "LATA_REMOTE_HISTORY_DAYS", 7, 36_500),
+    remoteHost: env.LATA_REMOTE_HOST?.toLowerCase() || null,
     remoteCallsPerHour: whole(env, "LATA_REMOTE_CALLS_PER_HOUR", 120, 100_000),
     sendEnabled: isOn("LATA_SEND"),
     allowGroupRecipients: isOn("LATA_ALLOW_GROUP_RECIPIENTS"),
@@ -214,6 +219,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     approvalPage: approvalPage(env),
     outboxPath,
     phonePath,
+    // Without a setting of its own. If a command had another one than hilo, it
+    // would seem to pause access, but change the wrong file.
+    accessPath: isOwnChatDb
+      ? join(settings, "remote-access.json")
+      : `${chatDbPath}.access`,
     allowedRecipientsPath:
       env.LATA_ALLOWED_RECIPIENTS_FILE ||
       join(settings, "allowed-recipients.json"),

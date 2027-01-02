@@ -4,6 +4,15 @@
     "alsoAllows_many": "En approuvant, vous autorisez aussi les agents IA à envoyer {{count}} de messages de plus sans vous demander votre accord.",
     "alsoAllows_other": "En approuvant, vous autorisez aussi les agents IA à envoyer {{count}} messages de plus sans vous demander votre accord."
   },
+  "certificate-alert": {
+    "close": "OK",
+    "failed": "Impossible de mettre l’accès en pause. Exécutez ceci dans le dossier de lata : {{command}}",
+    "message": "hilo a trouvé un certificat que ce Mac n’a pas demandé. Quelqu’un pourrait intercepter ce que les agents IA lisent et envoient.\n\nSi vous mettez l’accès en pause, les agents IA ne pourront plus lire ni envoyer de messages via hilo jusqu’à ce que vous le réactiviez sur ce Mac. Leurs demandes de messages qui n’ont pas encore été envoyés seront annulées.\n\nPour voir le certificat, exécutez ceci dans le dossier de hilo : {{command}}",
+    "notCancelled": "Des messages que les agents IA ont déjà demandé d’envoyer peuvent encore partir. Pour annuler ces demandes, exécutez ceci dans le dossier de lata : {{command}}",
+    "notNow": "Pas maintenant",
+    "pause": "Mettre l’accès en pause",
+    "paused": "L’accès est en pause. Pour voir le certificat et savoir quoi faire, exécutez ceci dans le dossier de hilo : {{certificates}}\n\nPour réactiver l’accès ensuite, exécutez ceci dans le même dossier : {{resume}}"
+  },
   "outbox-cli": {
     "approved": "Approuvé. L’envoi se fera quand lata sera en marche avec l’envoi activé.",
     "confirm": "Saisissez {{answer}} pour envoyer :",
