@@ -8,7 +8,8 @@ import notes from "./locales/notes.json" with { type: "json" };
 type Texts = Record<string, Record<string, string>>;
 
 const PLURAL = /_(zero|one|two|few|many|other)$/;
-const cell = (text: string) => text.replaceAll("|", "\\|");
+const cell = (text: string) =>
+  text.replaceAll("|", "\\|").replaceAll("\n", "<br>");
 
 const [language, ...rest] = process.argv.slice(2);
 if (!language || !/^[a-zA-Z-]+$/.test(language) || rest.length > 0) {

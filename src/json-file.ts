@@ -29,12 +29,21 @@ export class JsonFile<T> {
   readonly #schema: z.ZodType<T>;
   readonly #empty: T;
   readonly #label: string;
+  readonly #fix: string;
 
-  constructor(path: string, schema: z.ZodType<T>, empty: T, label: string) {
+  constructor(
+    path: string,
+    schema: z.ZodType<T>,
+    empty: T,
+    label: string,
+    /** What the user has to do about a damaged file. */
+    fix = "fix or delete it on the Mac",
+  ) {
     this.#path = path;
     this.#schema = schema;
     this.#empty = empty;
     this.#label = label;
+    this.#fix = fix;
   }
 
   read(): T {
@@ -52,7 +61,7 @@ export class JsonFile<T> {
       return this.#schema.parse(JSON.parse(content));
     } catch {
       throw new LataError(
-        `lata's ${this.#label} file is not valid. The user needs to fix or delete it on the Mac.`,
+        `lata's ${this.#label} file is not valid. The user needs to ${this.#fix}.`,
       );
     }
   }
@@ -62,12 +71,29 @@ export class JsonFile<T> {
    * made at the same time by other lata processes are not lost.
    */
   update<R>(change: (value: T) => { value: T; result: R }): R {
-    const lock = `${this.#path}.lock`;
-    this.#acquire(lock);
-    try {
+    return this.#locked(() => {
       const { value, result } = change(this.read());
       this.#write(value);
       return result;
+    });
+  }
+
+  /** As above, but works on a damaged file too. `change` gets null for that. */
+  replace(change: (value: T | null) => T): void {
+    this.#locked(() => {
+      let value: T | null = null;
+      try {
+        value = this.read();
+      } catch {}
+      this.#write(change(value));
+    });
+  }
+
+  #locked<R>(action: () => R): R {
+    const lock = `${this.#path}.lock`;
+    this.#acquire(lock);
+    try {
+      return action();
     } finally {
       try {
         unlinkSync(lock);

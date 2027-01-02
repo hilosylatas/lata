@@ -97,6 +97,8 @@ export class SendWorker {
   readonly #config: WorkerConfig;
   readonly #timing: Timing;
   readonly #isMain: boolean;
+  readonly #access: () => string | null;
+  readonly #prepare: () => void;
   readonly #log: (text: string) => void;
   readonly #logError: (text: string) => void;
   /** When each problem was last logged. */
@@ -111,9 +113,16 @@ export class SendWorker {
     chatDb: ChatDb;
     send: SendWithMessages;
     config: WorkerConfig;
+    /**
+     * The ID of the access that remote agents have, or null if it is off. Texts
+     * that they asked for with any other aren't sent.
+     */
+    access: () => string | null;
     timing?: Partial<Timing>;
     /** Always runs, so it does the sending for every lata. */
     isMain?: boolean;
+    /** Runs before each look for something to send. If it throws, nothing is. */
+    prepare?: () => void;
     /** Gets what became of each text, without who it was for or what it said. */
     log?: (text: string) => void;
   }) {
@@ -123,6 +132,8 @@ export class SendWorker {
     this.#config = options.config;
     this.#timing = { ...TIMING, ...options.timing };
     this.#isMain = options.isMain ?? false;
+    this.#access = options.access;
+    this.#prepare = options.prepare ?? (() => {});
     this.#log = options.log ?? (() => {});
     this.#logError = options.log ?? ((text) => console.error(`lata: ${text}`));
   }
@@ -166,11 +177,13 @@ export class SendWorker {
       )) {
         this.#track(item, this.#findOut(item));
       }
+      this.#prepare();
       const { sendPauseAfter } = this.#config;
       const item = this.#outbox.claim(
         this.#owner,
         this.#gapMs(),
         sendPauseAfter,
+        this.#access(),
       );
       if (item) this.#track(item, this.#deliver(item));
     } catch (error) {

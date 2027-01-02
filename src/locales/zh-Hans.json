@@ -2,6 +2,15 @@
   "approval": {
     "alsoAllows_other": "批准后，还会允许 AI 智能体再发送 {{count}} 条信息，而无需询问你。"
   },
+  "certificate-alert": {
+    "close": "好",
+    "failed": "无法暂停访问。请在 lata 文件夹中运行：{{command}}",
+    "message": "hilo 发现了一个不是由这台 Mac 申请的证书。可能有人能够截获 AI 智能体读取和发送的内容。\n\n暂停访问后，AI 智能体将无法通过 hilo 读取或发送信息，直到你在这台 Mac 上恢复访问。它们已请求发送但尚未发出的信息会取消发送。\n\n要查看该证书，请在 hilo 文件夹中运行：{{command}}",
+    "notCancelled": "AI 智能体之前请求发送的信息可能仍会发出。要取消发送，请在 lata 文件夹中运行：{{command}}",
+    "notNow": "以后再说",
+    "pause": "暂停访问",
+    "paused": "访问已暂停。要查看该证书和处理方法，请在 hilo 文件夹中运行：{{certificates}}\n\n之后要恢复访问，请在同一文件夹中运行：{{resume}}"
+  },
   "outbox-cli": {
     "approved": "已批准。lata 运行并打开发送功能时，信息就会发出。",
     "confirm": "输入 {{answer}} 以发送：",

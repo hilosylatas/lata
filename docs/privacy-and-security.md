@@ -47,6 +47,7 @@ If you allow or save the sender, their codes reach the agent: a saved filter hid
 
 lata enforces these limits itself, so breaking into hilo's front end doesn't lift them. Remote agents get less than local ones:
 
+- Nothing at all while [remote access is off](configuration.md#turn-remote-access-on-or-off). It is off until you turn it on, and if the file that says so is missing or damaged. Nothing that arrives through hilo can turn it on. You can still approve requests from agents on the Mac on your phone while it is off.
 - Only `list_messages_since`, `get_conversation` and `allow_sender`, unless you also [let them send](configuration.md#let-cloud-agents-send). Agents can't change filters or allowed recipients. You can [allow a recipient](configuration.md#allow-a-recipient) on your phone, with your passkey.
 - They can ask you to [allow a sender](configuration.md#allow-a-sender), but only someone who wrote recently in a chat that they can read. Only your phone can answer, with your passkey. The list is shared, so agents on the Mac can then read that sender too.
 - Only the chats in `LATA_ALLOW_CHATS`, which must be set.
@@ -62,6 +63,8 @@ If you let them send:
 - They can't approve anything. lata never asks for your approval through hilo's agents, only on your phone or the Mac.
 - They can't see, cancel or replace what an agent on the Mac wants to send, only learn that something is waiting. They can see each other's requests.
 - Only one request can wait for approval at a time, and at most 5 an hour reach your phone. So a misbehaving cloud agent could get in the way of agents on the Mac. They can replace its request, and you can approve on the Mac.
+
+If hilo finds [a certificate that your Mac didn't request](https://github.com/hilosylatas/hilo/blob/main/docs/privacy-and-security.md#checking-for-other-certificates), lata shows a warning on the Mac. hilo can't choose what it says. Someone who broke into hilo's front end could keep that warning from appearing, or show it for no reason, up to three times a day.
 
 Each call is logged with its time, tool and message counts, without content, names or numbers. So is what became of each text that hilo's lata sends. Invalid calls are logged too, and count toward the limit. Once the limit is reached, only the first refusal is logged.
 

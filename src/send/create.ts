@@ -15,8 +15,14 @@ import { SendService } from "./service.ts";
 export function createSends(
   config: Config,
   context: ToolContext,
-  /** For requests that come through hilo, which get stricter rules. */
-  { isRemote = false } = {},
+  /**
+   * For requests that come through hilo, which get stricter rules. `check`
+   * throws if they have no access.
+   */
+  {
+    isRemote = false,
+    check,
+  }: { isRemote?: boolean; check?: () => string } = {},
 ) {
   const outbox = new Outbox(config.outboxPath);
   const recipients = new Recipients(config);
@@ -31,6 +37,7 @@ export function createSends(
     phones,
     push: sendPush,
     isRemote,
+    check,
   });
   const senderRequests = new SenderRequests({
     context,
@@ -38,6 +45,7 @@ export function createSends(
     phones,
     push: sendPush,
     historyDays,
+    check,
   });
   return { outbox, phones, recipients, service, senderRequests };
 }

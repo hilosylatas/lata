@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -73,11 +73,16 @@ export class Fixture {
     "allowed-recipients.json",
   );
   readonly outboxPath = join(this.dir, "lata", "outbox.db");
+  /** The hostname that hilo serves. */
+  readonly host = "mac.example.test";
+  readonly accessPath = `${this.chatDbPath}.access`;
   readonly db = new DatabaseSync(this.chatDbPath);
   #count = 0;
 
   constructor() {
     this.db.exec(CHAT_SCHEMA);
+    // As after hilo's command. Without it, remote agents have no access.
+    writeFileSync(this.accessPath, JSON.stringify({ on_for: this.host }));
   }
 
   get env(): Record<string, string> {
@@ -88,6 +93,7 @@ export class Fixture {
       LATA_ALLOWED_SENDERS_FILE: this.allowedSendersPath,
       LATA_ALLOWED_RECIPIENTS_FILE: this.allowedRecipientsPath,
       LATA_OUTBOX_FILE: this.outboxPath,
+      LATA_REMOTE_HOST: this.host,
       // Not the language of the Mac that runs the tests.
       LATA_LANGUAGE: "en",
     };

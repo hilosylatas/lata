@@ -4,6 +4,15 @@
     "alsoAllows_many": "Si apruebas esto, también autorizas a los agentes de IA a enviar {{count}} de mensajes más sin preguntarte.",
     "alsoAllows_other": "Si apruebas esto, también autorizas a los agentes de IA a enviar {{count}} mensajes más sin preguntarte."
   },
+  "certificate-alert": {
+    "close": "OK",
+    "failed": "No se pudo pausar el acceso. Ejecuta esto en la carpeta de lata: {{command}}",
+    "message": "hilo encontró un certificado que este Mac no solicitó. Es posible que alguien pueda interceptar lo que leen y envían los agentes de IA.\n\nSi pausas el acceso, los agentes de IA no podrán leer ni enviar mensajes a través de hilo hasta que lo vuelvas a activar en este Mac. Se cancelarán sus solicitudes de mensajes que aún no se hayan enviado.\n\nPara ver el certificado, ejecuta esto en la carpeta de hilo: {{command}}",
+    "notCancelled": "Es posible que aún se envíen mensajes que los agentes de IA ya habían solicitado enviar. Para cancelar esas solicitudes, ejecuta esto en la carpeta de lata: {{command}}",
+    "notNow": "Ahora no",
+    "pause": "Pausar el acceso",
+    "paused": "El acceso está en pausa. Para ver el certificado y qué hacer al respecto, ejecuta esto en la carpeta de hilo: {{certificates}}\n\nPara volver a activar el acceso después, ejecuta esto en la misma carpeta: {{resume}}"
+  },
   "outbox-cli": {
     "approved": "Aprobado. Se enviará cuando lata esté en marcha con el envío activado.",
     "confirm": "Escribe {{answer}} para enviar:",

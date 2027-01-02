@@ -186,6 +186,8 @@ export function takeAnswer(
   text: string,
   /** The result alone looks like a request that was cancelled. */
   onDisconnect: () => void = () => {},
+  /** Runs before an answer about a request. If it throws, nothing is done. */
+  prepare: () => void = () => {},
 ): AnswerResult {
   const { outbox, phones, recipients } = sources;
   const answer = parse(schema, text);
@@ -197,6 +199,7 @@ export function takeAnswer(
     if (result.result === "cancelled") onDisconnect();
     return result;
   }
+  prepare();
   const batch = outbox.pushed(id);
   if (!batch) return takeSenderAnswer(sources, id, answer);
   // A phone that was removed or replaced can't even cancel.

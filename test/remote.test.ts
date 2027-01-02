@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
@@ -9,6 +10,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { RemoteAccess } from "../src/access.ts";
 import { loadConfig } from "../src/config.ts";
 import { encodeChatId, encodeCursor } from "../src/cursor.ts";
 import { hasMessageSince } from "../src/db/queries.ts";
@@ -698,6 +700,184 @@ test("turning sending off cancels what came through hilo, not from the Mac", asy
     ids.map((id) => outbox.get(id).items[0]?.state),
     ["cancelled", "queued"],
   );
+});
+
+const NO_ACCESS = /turned off remote access.*npm run access -- resume/;
+
+test("without permission, refuses every tool, also after a restart", async (t) => {
+  for (const file of [
+    undefined,
+    "damaged",
+    '{"on_for":null}',
+    '{"on_for":"other.example.test"}',
+    "{}",
+  ]) {
+    const { fixture, client, raw, log } = await start(t, SENDING);
+    const { tools } = await client.listTools();
+    assert.ok(!(await raw("list_messages_since", {})).isError);
+    if (file === undefined) rmSync(fixture.accessPath);
+    else writeFileSync(fixture.accessPath, file);
+    for (const { name } of [...tools, { name: "made-up" }]) {
+      const { isError, text } = await raw(name, {});
+      assert.ok(isError);
+      assert.match(text, NO_ACCESS);
+    }
+    assert.match((await raw("reply", {})).text, /Nothing was sent/);
+    assert.equal(log().match(/access is off; refusing/g)?.length, 1);
+    // Nobody can turn it on from the internet.
+    for (const method of ["access/resume", "certificates/resume"]) {
+      await assert.rejects(client.request({ method }, z.looseObject({})));
+    }
+
+    const again = spawnSync(process.execPath, ["src/remote.ts"], {
+      env: { ...fixture.env, LATA_ALLOW_CHATS: "all" },
+      encoding: "utf8",
+      input: `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "list_messages_since", arguments: {} },
+      })}\n`,
+    });
+    assert.match(again.stdout, NO_ACCESS);
+    assert.match(again.stderr, /access is off.*npm run access -- resume/);
+    assert.doesNotMatch(again.stderr, /delete/);
+  }
+});
+
+test("a pause stops remote agents at once, and only hilo's command ends it", async (t) => {
+  const { fixture, raw, client } = await start(t, SENDING);
+  const outbox = new Outbox(fixture.outboxPath);
+  t.after(() => outbox.close());
+  const add = (isRemote: boolean, isFree: boolean) =>
+    outbox.add({
+      key: String(isFree),
+      items: [{ target: { kind: "person", handle: ANA }, text: "MARKER" }],
+      isFree,
+      freePerHour: 10,
+      isRemote,
+    }).id;
+  const ids = [add(true, true), add(false, true), add(true, false)];
+  const run = (program: string, ...args: string[]) =>
+    spawnSync(process.execPath, [`src/${program}.ts`, ...args], {
+      env: fixture.env,
+      encoding: "utf8",
+    });
+  const status = run("remote-cli", "status").stdout;
+  assert.match(status, /is on.*mac\.example\.test/);
+  // So that the user can see if hilo's lata uses another one.
+  assert.ok(status.includes(fixture.accessPath));
+  const paused = run("remote-cli", "pause");
+  assert.equal(paused.status, 0);
+  assert.match(paused.stdout, /Paused.*npm run access -- resume/);
+  assert.match(paused.stdout, /cancelled: 2/);
+  assert.ok(paused.stdout.includes(fixture.accessPath));
+  assert.ok(paused.stdout.includes(fixture.outboxPath));
+  assert.deepEqual(
+    ids.map((id) => outbox.get(id).items[0]?.state),
+    ["cancelled", "queued", "cancelled"],
+  );
+  assert.match((await raw("list_messages_since", {})).text, NO_ACCESS);
+  assert.match(run("remote-cli", "status").stdout, /is off/);
+
+  for (const args of [
+    [],
+    ["--certificates-checked"],
+    ["--certificates-checked", fixture.host, "--later"],
+    ["--certificates-checked", "--later"],
+    ["--certificates-checked", "--later.option"],
+    ["--certificates-checked", "not a host"],
+  ]) {
+    const byHand = run("resume-remote", ...args);
+    assert.equal(byHand.status, 2);
+    assert.match(byHand.stderr, /npm run access -- resume/);
+  }
+  assert.ok((await raw("list_messages_since", {})).isError);
+  // Also when the file is damaged.
+  writeFileSync(fixture.accessPath, "damaged");
+  assert.match(run("remote-cli", "status").stdout, /can't read.*resume/);
+  const resumed = run("resume-remote", "--certificates-checked", fixture.host);
+  assert.equal(resumed.status, 0);
+  assert.equal(resumed.stdout, `${fixture.accessPath}\n`);
+  assert.ok(!(await raw("list_messages_since", {})).isError);
+
+  // A test database must never open a real dialog.
+  const alert = { method: "certificates/alert", params: { message: "MARKER" } };
+  assert.deepEqual(await client.request(alert, z.looseObject({})), {
+    alerted: false,
+  });
+});
+
+test("an older hilo, which doesn't say its hostname, gets no access", async (t) => {
+  const { raw, log } = await start(t, { LATA_REMOTE_HOST: "" });
+  assert.match((await raw("list_messages_since", {})).text, NO_ACCESS);
+  assert.match(log(), /which hostname it serves. Update hilo/);
+});
+
+test("what is left to send is cancelled when starting without permission", async (t) => {
+  for (const file of [undefined, "damaged"]) {
+    const { fixture } = setUp(t);
+    const outbox = new Outbox(fixture.outboxPath);
+    t.after(() => outbox.close());
+    const { id } = outbox.add({
+      key: "a",
+      items: [{ target: { kind: "person", handle: ANA }, text: "MARKER" }],
+      isFree: true,
+      freePerHour: 10,
+      isRemote: true,
+    });
+    if (file === undefined) rmSync(fixture.accessPath);
+    else writeFileSync(fixture.accessPath, file);
+    const { stderr } = spawnSync(process.execPath, ["src/remote.ts"], {
+      env: { ...fixture.env, ...SENDING, LATA_ALLOW_CHATS: "all" },
+      encoding: "utf8",
+      input: "",
+    });
+    assert.match(stderr, /remote access is off, so 1 texts were cancelled/);
+    assert.equal(outbox.get(id).items[0]?.state, "cancelled");
+  }
+});
+
+test("the phone can't allow a sender for a cloud agent after a pause", async (t) => {
+  // Sending is off, so no worker cancels anything.
+  const { fixture, client } = await start(t);
+  const config = loadConfig(fixture.env);
+  const phones = new PhoneStore(config.phonePath);
+  const phone = pairedPhone(phones);
+  const outbox = new Outbox(config.outboxPath);
+  t.after(() => outbox.close());
+  const ask = (isRemote: boolean) => {
+    const id = randomBytes(32).toString("base64url");
+    outbox.startSenderPush(
+      {
+        sender: STRANGER,
+        phone: phones.paired()?.credential.id ?? "",
+        isRemote,
+        isKnown: () => false,
+      },
+      () => ({
+        sealed: { id, key: "key", sealed: new Uint8Array(1) },
+        cancelProof: "proof",
+        resultKey: "key",
+      }),
+    );
+    return id;
+  };
+  const approve = (id: string) =>
+    client.request(
+      {
+        method: "approval/answer",
+        params: { id, answer: phone.approve(id) },
+      },
+      z.looseObject({ result: z.string() }),
+    );
+  const remote = ask(true);
+  // As if the command had another outbox.
+  new RemoteAccess(fixture.accessPath, null).pause(() => 0);
+  assert.equal((await approve(remote)).result, "gone");
+  assert.equal(existsSync(config.allowedSendersPath), false);
+  // One from the Mac can still be approved.
+  assert.equal((await approve(ask(false))).result, "approved");
 });
 
 test("stops cleanly when hilo stops it", async (t) => {
